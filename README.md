@@ -321,6 +321,10 @@ They differ in just two options.
 | **3D fly-over** | terrain, a tilted camera flies along the track | default |
 | Whole route in 3D | a tilted view of the whole route with terrain, only the line runs | `flight: { camera: 'static' }` |
 
+The map flight (`mode: '2d'`) looks straight at the tip of the trail, so on a short twisty loop
+the map follows the line closely instead of the line wandering to the edge. With `tipPosition` the
+tip sits in the free band between your panels.
+
 The static camera (`camera: 'static'`):
 
 - The shot is computed exactly so that the whole route fits between the title and the stats panel.
@@ -509,7 +513,8 @@ happens at height and the zoom-in only near the target. Their length follows the
 the camera distance. In the 9:16 format that is more than half the width of the picture, so the
 tip used to leave the frame. Now the camera gently steps aside in such a place (the tip stays
 within 58 % of the width) and flies 30 % further away in narrow formats. A test checks this for
-all tracks, cameras and aspect ratios.
+all tracks, cameras and aspect ratios. The flat 2D map does not turn, so its path is smoothed less
+(0.1 instead of 0.22 of the camera distance) and follows short loops closely.
 
 **The overview uses the whole picture.** The opening and closing shots normally look in the
 direction of travel. But when an elongated route would lie across the picture (a north–south
