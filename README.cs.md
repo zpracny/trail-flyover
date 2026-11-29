@@ -319,6 +319,9 @@ Liší se jen dvěma volbami.
 | **Průlet 3D** | terén, nakloněná kamera letí s trasou | výchozí |
 | Celá trasa 3D | nakloněný pohled na celou trasu s terénem, běží jen linka | `flight: { camera: 'static' }` |
 
+Let nad mapou (`mode: '2d'`) míří přímo na hlavu trasy, takže na krátkém klikatém okruhu mapa jede
+těsně s linkou a linka neutíká k okraji. S `tipPosition` je hlava ve volném pásu mezi tvými panely.
+
 Statická kamera (`camera: 'static'`):
 
 - Záběr je spočítaný přesně tak, aby se celá trasa vešla mezi titulek a panel se statistikami.
@@ -498,7 +501,9 @@ dostane 6 s), aby logaritmické zrychlení přiblížení nepřesáhlo ~0,6 /s²
 **Čelo trasy zůstává v záběru.** Vyhlazená dráha kamery řeže zatáčky až o 0,2 vzdálenosti kamery.
 Ve formátu 9:16 je to víc než polovina šířky obrazu, takže čelo trasy dřív vyjíždělo až za okraj.
 Teď kamera v takovém místě plynule ustoupí do strany (čelo se drží do 58 % šířky) a v úzkém
-formátu letí o 30 % dál. Test to hlídá pro všechny trasy, kamery a poměry stran.
+formátu letí o 30 % dál. Test to hlídá pro všechny trasy, kamery a poměry stran. Plochá 2D mapa se
+neotáčí, proto má dráhu vyhlazenou méně (0,1 místo 0,22 vzdálenosti kamery) a krátké okruhy
+sleduje těsně.
 
 **Přehled využívá celý obraz.** Úvodní a závěrečný záběr se běžně dívá ve směru jízdy. Když by ale
 protáhlá trasa ležela v obraze napříč (severojižní trasa ve formátu Story), natočí se kamera až
