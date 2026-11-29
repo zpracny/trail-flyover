@@ -112,6 +112,14 @@ export interface FlightOptions {
      * top 0.14, bottom 0.19, side 0.07. Raise them for bigger panels or social-media safe zones.
      */
     margins?: { top?: number; bottom?: number; side?: number };
+    /**
+     * Where the trail tip sits during the follow flight: a fraction of the free band between
+     * `margins.top` and `margins.bottom` (0 = its top edge, 0.5 = its middle, 1 = its bottom edge).
+     * Default: the preset's own look-ahead (the tip at about 60–65 % of the picture height), which
+     * with a tall bottom panel puts the tip right above the panel. Set 0.5 to keep it in the middle
+     * of what is free — the place the trail just passed then stays in view longer.
+     */
+    tipPosition?: number;
 }
 
 /** Where a stop is: one of `distance`, `time` or `lon`+`lat` (tried in this order). */
@@ -428,7 +436,11 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         );
     }
     const { intro, outro, follow, ramp, v, range } = tm;
-    const lead = preset.lead * range;
+    /** How far ahead of the tip the camera looks (preset), used for the heading. */
+    const headingLead = preset.lead * range;
+    const lead = opts.tipPosition !== undefined && Number.isFinite(opts.tipPosition) && !isStatic
+        ? tipLead(opts.tipPosition, opts.margins, pitch, range, fov)
+        : headingLead;
 
     /** Total video length: the flight plus the time spent standing at stops. */
     const duration = flightDuration + holdTotal;
@@ -476,7 +488,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     };
 
     // --- Smoothed camera path (extended past both ends) ---------------------
-    const pad = Math.ceil((lead + range * 1.5 + 200) / step);
+    const pad = Math.ceil((Math.max(Math.abs(lead), headingLead) + range * 1.5 + 200) / step);
     const m = Math.max(1, Math.min(n - 1, Math.round(Math.min(300, L / 4) / step)));
     const dir = (ax: number, ay: number, bx: number, by: number): [number, number] => {
         const d = Math.hypot(bx - ax, by - ay) || 1;
@@ -532,7 +544,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             x: sampleAt(tx, fi),
             y: sampleAt(ty, fi),
             z: sampleAt(tz, fi) * exag,
-            heading: northUp ? 0 : sampleAt(heading, idx(s + lead * 0.5)),
+            heading: northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5)),
             pitch,
             range,
         };
@@ -859,6 +871,24 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             };
         },
     };
+}
+
+/**
+ * Look-ahead (m along the track, negative = the camera aims behind the tip) that puts the tip at
+ * `position` of the free band between the margins. A ground point `d` ahead of the target of a
+ * camera `range` away at pitch `p` (0 = straight down) appears at NDC height
+ * y = d·cos p / ((range + d·sin p)·tan(fov/2)); solved for d at the wanted height.
+ */
+export function tipLead(
+    position: number, margins: FlightOptions['margins'] | undefined, pitchDeg: number, range: number, fov: number,
+): number {
+    const top = clamp(margins?.top ?? 0.14, 0, 0.45), bottom = clamp(margins?.bottom ?? 0.19, 0, 0.45);
+    const f = top + clamp(position, 0, 1) * (1 - top - bottom); // from the top of the picture
+    const tanV = Math.tan(fov / 2), sp = Math.sin(pitchDeg * DEG), cp = Math.cos(pitchDeg * DEG);
+    // Points high on the screen of a steep camera recede towards the horizon: stay well below it.
+    const y = Math.min(1 - 2 * f, (0.8 * cp) / Math.max(1e-6, sp * tanV));
+    const d = (y * range * tanV) / (cp - y * sp * tanV);
+    return -d;
 }
 
 /** Fractional index at which a non-decreasing array reaches `value` (clamped to the ends). */

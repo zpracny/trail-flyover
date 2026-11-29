@@ -152,3 +152,31 @@ test('zoomPanPath: hits both ends exactly, pans while zoomed out', () => {
     const intro = zoomPanPath(50000, 5000, 60000);
     assert.ok(intro(0.5).u > 0.6, `u(0.5) = ${intro(0.5).u.toFixed(2)}`);
 });
+
+test('tipPosition: the trail tip sits in the middle of the free band during the follow flight', () => {
+    // A tall bottom panel (stats + elevation profile) like a 9:16 story app.
+    const margins = { top: 0.16, bottom: 0.4 };
+    const want = 1 - 2 * (margins.top + 0.5 * (1 - margins.top - margins.bottom)); // NDC, + up
+    const median = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+    for (const preset of ['drone', 'low', 'overview', 'topdown'] as const) {
+        for (const aspect of [9 / 16, 16 / 9]) {
+            const ex = preset === 'topdown' ? 0 : 1.4;
+            const tipY = (tipPosition?: number) => {
+                const plan = buildFlightPlan(SOCA_VALLEY, { duration: 30, aspect, exaggeration: ex, preset, margins, tipPosition });
+                const ys: number[] = [];
+                const { intro, moving } = plan.meta;
+                for (let t = intro + 1; t < intro + moving - 1; t += 0.25) {
+                    const tip = plan.tipAt(t);
+                    const p = projector(plan.poseAt(t), aspect)(tip.lon, tip.lat, tip.ele * ex);
+                    assert.ok(p.zc > 0 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1, `${preset}: tip left the frame at t=${t.toFixed(2)}`);
+                    ys.push(p.y);
+                }
+                return median(ys);
+            };
+            const centred = tipY(0.5);
+            assert.ok(Math.abs(centred - want) < 0.12, `${preset} ${aspect.toFixed(2)}: tip at ${centred.toFixed(2)}, want ${want.toFixed(2)}`);
+            // Without the option nothing changes: the preset look-ahead keeps the tip below the middle.
+            assert.ok(tipY() < centred - 0.1, `${preset}: default should stay lower`);
+        }
+    }
+});

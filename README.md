@@ -226,6 +226,15 @@ network, say how much of the picture to keep free:
 flight: { margins: { top: 0.2, bottom: 0.3, side: 0.07 } }   // fractions of the height / width
 ```
 
+During the follow flight the trail tip sits at about 60–65 % of the picture height. Above a tall
+bottom panel that is right at its edge, and a place the trail has just passed disappears under the
+panel at once. `tipPosition` puts the tip into the free band between the margins instead
+(0 = its top, 0.5 = its middle, 1 = its bottom):
+
+```ts
+flight: { margins: { top: 0.16, bottom: 0.4 }, tipPosition: 0.5 }
+```
+
 ### Language
 
 The built-in panel and the status messages are English; `locale: 'cs'` switches them to Czech and
