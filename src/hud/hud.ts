@@ -274,9 +274,10 @@ export interface LabelDrawOptions {
     hold?: number;
     /**
      * Parts of the picture where labels are not drawn (under the title, over the stats), as
-     * fractions of its height. Default top 0.12, bottom 0.14.
+     * fractions of its height (`left` / `right` of its width, for side panels). Default top 0.12,
+     * bottom 0.14, no side bands.
      */
-    bands?: { top?: number; bottom?: number };
+    bands?: { top?: number; bottom?: number; left?: number; right?: number };
     /**
      * Camera distance (m) of the follow flight. When the camera pulls back well beyond it (the
      * overview shots at both ends), small places fade out and only towns, the user's own
@@ -314,6 +315,8 @@ export function drawLabels(
     const s = f.scale;
     const margin = 40 * s, soft = 36 * s;
     const top = f.height * (o.bands?.top ?? 0.12), bottom = f.height * (1 - (o.bands?.bottom ?? 0.14));
+    // Side panels (a stats column on the right of a wide video): fade out before them, like at the edges.
+    const left = Math.max(margin, f.width * (o.bands?.left ?? 0)), right = f.width - Math.max(margin, f.width * (o.bands?.right ?? 0));
     const candidates: Array<{ l: PlacedLabel; p: ScreenPoint; a: number; pr: number; reveal: number }> = [];
     for (const l of labels) {
         // Seconds since the trail tip got there (without a time: just "passed or not").
@@ -335,7 +338,7 @@ export function drawLabels(
         const p = f.project(l.lon, l.lat);
         if (!p) continue;
         // Fades out towards the picture edges and the title / stats bands instead of popping.
-        const inside = smoothstep((p.x - margin) / soft) * smoothstep((f.width - margin - p.x) / soft)
+        const inside = smoothstep((p.x - left) / soft) * smoothstep((right - p.x) / soft)
             * smoothstep((p.y - top) / soft) * smoothstep((bottom - p.y) / soft);
         const a = reveal * kept * near * inside;
         if (a <= 0.02) continue;
@@ -360,7 +363,8 @@ export function drawLabels(
         // The pill stays fully inside the picture; near an edge it slides sideways and the stem
         // still points at the place.
         const edge = 14 * s;
-        const bx = Math.min(Math.max(c.p.x - w / 2, edge), Math.max(edge, f.width - w - edge));
+        const rightEdge = o.bands?.right ? right : f.width - edge;
+        const bx = Math.min(Math.max(c.p.x - w / 2, edge), Math.max(edge, rightEdge - w));
         const by = c.p.y - stem - h;
         // Where pills would overlap, the one placed earlier wins and this one gets only what the
         // winner leaves — so as one fades out its neighbour fades in (a cross-fade, not a swap).

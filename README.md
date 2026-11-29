@@ -226,6 +226,13 @@ network, say how much of the picture to keep free:
 flight: { margins: { top: 0.2, bottom: 0.3, side: 0.07 } }   // fractions of the height / width
 ```
 
+A panel on one side only (a stats column on the right of a wide video): `left` / `right` override
+`side` for that edge. The overviews, the follow camera and the place names then use the free part:
+
+```ts
+flight: { margins: { top: 0.14, bottom: 0.08, left: 0.04, right: 0.34 } }
+```
+
 During the follow flight the trail tip sits at about 60–65 % of the picture height. Above a tall
 bottom panel that is right at its edge, and a place the trail has just passed disappears under the
 panel at once. `tipPosition` puts the tip into the free band between the margins instead

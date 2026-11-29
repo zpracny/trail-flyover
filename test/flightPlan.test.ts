@@ -207,3 +207,33 @@ test('flat north-up follow camera keeps the tip near the middle of a short loop 
         if (tipPosition !== undefined) assert.ok(Math.abs(sumY / k - want) < 0.12, `mean tip height ${(sumY / k).toFixed(2)}, want ${want.toFixed(2)}`);
     }
 });
+
+test('margins.right: overviews and the follow camera keep clear of a stats column on the right (16:9)', () => {
+    const aspect = 16 / 9, margins = { top: 0.14, bottom: 0.08, left: 0.04, right: 0.34 };
+    const xmin = -(1 - 2 * margins.left), xmax = 1 - 2 * margins.right;
+    const centre = margins.left - margins.right;
+    for (const preset of ['drone', 'topdown'] as const) {
+        const ex = preset === 'topdown' ? 0 : 1.4;
+        const plan = buildFlightPlan(SOCA_VALLEY, { duration: 30, aspect, exaggeration: ex, preset, northUp: preset === 'topdown', margins });
+        // Whole-route shots at both ends stay left of the column.
+        for (const t of [0, plan.duration]) {
+            const project = projector(plan.poseAt(t), aspect);
+            const { lon, lat, ele } = plan.track;
+            for (let i = 0; i < lon.length; i += 20) {
+                const p = project(lon[i], lat[i], ele[i] * ex);
+                assert.ok(p.x >= xmin - 0.02 && p.x <= xmax + 0.02, `${preset} t=${t}: point ${i} at x=${p.x.toFixed(2)}`);
+            }
+        }
+        // During the flight the tip sits in the middle of what is free, not under the column.
+        const xs: number[] = [];
+        const { intro, moving } = plan.meta;
+        for (let t = intro + 1; t < intro + moving - 1; t += 0.25) {
+            const tip = plan.tipAt(t);
+            const p = projector(plan.poseAt(t), aspect)(tip.lon, tip.lat, tip.ele * ex);
+            assert.ok(p.x <= xmax, `${preset}: tip under the column at t=${t.toFixed(2)} (x=${p.x.toFixed(2)})`);
+            xs.push(p.x);
+        }
+        const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+        assert.ok(Math.abs(mean - centre) < 0.12, `${preset}: mean tip x ${mean.toFixed(2)}, want ${centre.toFixed(2)}`);
+    }
+});

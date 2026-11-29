@@ -225,6 +225,13 @@ než vestavěné, nebo chceš respektovat bezpečné zóny sociální sítě, ř
 flight: { margins: { top: 0.2, bottom: 0.3, side: 0.07 } }   // zlomky výšky / šířky
 ```
 
+Panel jen na jedné straně (sloupec statistik vpravo u videa na šířku): `left` / `right` nahradí
+`side` pro daný okraj. Přehledy, sledovací kamera i názvy míst pak využijí volnou část:
+
+```ts
+flight: { margins: { top: 0.14, bottom: 0.08, left: 0.04, right: 0.34 } }
+```
+
 Při sledovacím letu je hlava trasy asi v 60–65 % výšky obrazu. Nad vysokým spodním panelem je to
 přímo u jeho hrany a místo, které trasa právě projela, hned zmizí pod panelem. `tipPosition` dá
 hlavu do volného pásu mezi okraji (0 = jeho horní hrana, 0,5 = střed, 1 = spodní hrana):
