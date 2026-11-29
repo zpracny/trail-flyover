@@ -517,7 +517,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             ez[i] = groundTrack[i - pad];
         }
     }
-    const sigTarget = (0.22 * range) / step;
+    // A flat north-up map does not turn, so the camera can follow the tip much closer: with the
+    // 3D smoothing (0.22 × range, over a kilometre for a 2 km wide view) a short loop gets blurred
+    // into its middle and the camera stands while the tip wanders to the edge of the picture.
+    const sigTarget = ((northUp ? 0.1 : 0.22) * range) / step;
     const tx = gaussianSmooth(ex, sigTarget);
     const ty = gaussianSmooth(ey, sigTarget);
     const tz = gaussianSmooth(ez, (0.6 * range) / step);
@@ -538,11 +541,18 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     const heading = gaussianSmooth(unwrapDegrees(rawHeading), (0.3 * range) / step);
 
     const idx = (s: number) => pad + s / step;
+    // North up: "ahead along the track" is not "up on the screen". Looking ahead along a twisty
+    // track pulls the camera sideways, and near the end of a loop it runs past the last point onto
+    // the straight extension, so the camera aimed at empty country with the tip at the edge. The
+    // flat map therefore looks straight at the tip; `tipPosition` moves it north–south only
+    // (heading is 0, screen up = north).
+    const alongLead = northUp ? 0 : lead;
+    const northShift = northUp && lead !== headingLead ? lead : 0;
     const followPose = (s: number): PoseParams => {
-        const fi = idx(s + lead);
+        const fi = idx(s + alongLead);
         return {
             x: sampleAt(tx, fi),
-            y: sampleAt(ty, fi),
+            y: sampleAt(ty, fi) + northShift,
             z: sampleAt(tz, fi) * exag,
             heading: northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5)),
             pitch,
