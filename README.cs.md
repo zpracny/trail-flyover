@@ -53,12 +53,12 @@ Balíček zatím není na npm. Instaluje se vydaná verze z GitHubu, `maplibre-g
 dodává aplikace:
 
 ```
-npm install https://github.com/zpracny/trail-flyover/releases/download/v0.5.3/trail-flyover-0.5.3.tgz maplibre-gl
+npm install https://github.com/zpracny/trail-flyover/releases/download/v0.5.4/trail-flyover-0.5.4.tgz maplibre-gl
 ```
 
 Je to hotový přeložený balíček (ES moduly s typovými deklaracemi v `dist/`), v lockfile připnutý
 kontrolním součtem. Funguje i instalace přímo z gitu
-(`npm install github:zpracny/trail-flyover#v0.5.3`); npm pak balíček při instalaci sestaví.
+(`npm install github:zpracny/trail-flyover#v0.5.4`); npm pak balíček při instalaci sestaví.
 Na sestavovacích serverech je lepší balíček z vydání: instalaci z gitu npm zapíše jako
 `git+ssh://`, a ta tam potřebuje SSH klíč.
 
@@ -223,6 +223,14 @@ než vestavěné, nebo chceš respektovat bezpečné zóny sociální sítě, ř
 
 ```ts
 flight: { margins: { top: 0.2, bottom: 0.3, side: 0.07 } }   // zlomky výšky / šířky
+```
+
+Při sledovacím letu je hlava trasy asi v 60–65 % výšky obrazu. Nad vysokým spodním panelem je to
+přímo u jeho hrany a místo, které trasa právě projela, hned zmizí pod panelem. `tipPosition` dá
+hlavu do volného pásu mezi okraji (0 = jeho horní hrana, 0,5 = střed, 1 = spodní hrana):
+
+```ts
+flight: { margins: { top: 0.16, bottom: 0.4 }, tipPosition: 0.5 }
 ```
 
 ### Jazyk
