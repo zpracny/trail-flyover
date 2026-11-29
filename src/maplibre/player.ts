@@ -189,6 +189,8 @@ export class TrailFlyover {
     private resizeObs: ResizeObserver;
     /** Still picture over the map while an export or prefetch runs (see `stillWhileBusy`). */
     private still: HTMLCanvasElement | null = null;
+    /** Pending overlay refresh while paused (see `refreshHudWhenPaused`). */
+    private hudRaf = 0;
     private map: MapLibre.Map | null = null;
     private basemap: BasemapDef;
     private plan: FlightPlan | null = null;
@@ -496,6 +498,7 @@ export class TrailFlyover {
         this.destroyed = true;
         this.gen++;
         this.loadAbort?.abort();
+        cancelAnimationFrame(this.hudRaf);
         this.resizeObs.disconnect();
         this.map?.remove();
         this.map = null;
@@ -819,6 +822,7 @@ export class TrailFlyover {
             }
             console.warn('[TrailFlyover] map error:', errorText(ev.error ?? e));
         });
+        map.on('render', () => this.refreshHudWhenPaused());
         map.on('webglcontextlost', () => this.emit('status', this.strings().statusContextLost));
         map.on('webglcontextrestored', () => {
             this.emit('status', '');
@@ -969,6 +973,22 @@ export class TrailFlyover {
             : this.map!.calculateCameraOptionsFromTo(camPos, pose.camera.alt, new LngLat(pose.target.lon, pose.target.lat), pose.target.alt);
         this.map!.jumpTo(cam);
         return pose;
+    }
+
+    /**
+     * While paused, redraws the overlay after the map draws itself again. The overlay projects
+     * through the map, and a paused map keeps redrawing on its own as imagery and terrain tiles
+     * arrive: a frame drawn before the terrain heights were in put the tip and the labels off the
+     * track (a seek to the end right after load showed the finish dot in a field). Overlay only:
+     * redrawing the map from here would loop. During playback the loop draws both anyway.
+     */
+    private refreshHudWhenPaused() {
+        if (this.playing || this.busy || this.destroyed || !this.plan || this.hudRaf) return;
+        this.hudRaf = requestAnimationFrame(() => {
+            this.hudRaf = 0;
+            if (this.playing || this.busy || this.destroyed || !this.plan || !this.map) return;
+            this.drawHud(this.t, this.plan.poseAt(this.t));
+        });
     }
 
     private renderFrame(t: number) {
