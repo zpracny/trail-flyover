@@ -619,7 +619,8 @@ export class TrailFlyover {
     private margins() {
         const m = this.opts.flight?.margins ?? {};
         const builtInProfile = this.opts.elevationProfile === true && typeof this.opts.hud !== 'function' && this.opts.hud !== false;
-        return { top: m.top ?? 0.14, bottom: m.bottom ?? (builtInProfile ? 0.3 : 0.19), side: m.side ?? 0.07 };
+        const side = m.side ?? 0.07;
+        return { top: m.top ?? 0.14, bottom: m.bottom ?? (builtInProfile ? 0.3 : 0.19), side, left: m.left ?? side, right: m.right ?? side };
     }
 
     private strings(): Strings {
@@ -1121,7 +1122,10 @@ export class TrailFlyover {
         if (tip) drawTip(ctx, tip, scale, c.accent);
         // Labels keep clear of the panels: a little inside the margins the track itself respects.
         const mg = this.margins();
-        const bands = { top: Math.max(0, mg.top - 0.02), bottom: Math.max(0, mg.bottom - 0.05) };
+        const bands = {
+            top: Math.max(0, mg.top - 0.02), bottom: Math.max(0, mg.bottom - 0.05),
+            left: Math.max(0, mg.left - 0.03), right: Math.max(0, mg.right - 0.03),
+        };
         // With a static camera nothing ever leaves the picture: small places fade out again after a
         // while, towns stay as landmarks. A flying camera shows small places only at flight distance,
         // not in the overview shots at both ends.

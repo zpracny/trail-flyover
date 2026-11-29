@@ -110,8 +110,10 @@ export interface FlightOptions {
      * static camera), as fractions of the picture: `top` and `bottom` of its height, `side` of
      * its width on each side. Defaults fit the built-in title and stats panel:
      * top 0.14, bottom 0.19, side 0.07. Raise them for bigger panels or social-media safe zones.
+     * `left` / `right` override `side` for one edge, e.g. a stats column on the right of a wide
+     * video; the follow camera then also keeps the tip in the middle of what is free.
      */
-    margins?: { top?: number; bottom?: number; side?: number };
+    margins?: { top?: number; bottom?: number; side?: number; left?: number; right?: number };
     /**
      * Where the trail tip sits during the follow flight: a fraction of the free band between
      * `margins.top` and `margins.bottom` (0 = its top edge, 0.5 = its middle, 1 = its bottom edge).
@@ -436,6 +438,12 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         );
     }
     const { intro, outro, follow, ramp, v, range } = tm;
+    // Side margins (fractions of the width); unequal ones move the tip and the overviews sideways
+    // into the middle of what is free.
+    const marginLeft = clamp(opts.margins?.left ?? opts.margins?.side ?? 0.07, 0, 0.45);
+    const marginRight = clamp(opts.margins?.right ?? opts.margins?.side ?? 0.07, 0, 0.45);
+    /** NDC x of the middle of the free band (0 = centre of the picture). */
+    const freeCentreX = marginLeft - marginRight;
     /** How far ahead of the tip the camera looks (preset), used for the heading. */
     const headingLead = preset.lead * range;
     const lead = opts.tipPosition !== undefined && Number.isFinite(opts.tipPosition) && !isStatic
@@ -548,13 +556,16 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     // (heading is 0, screen up = north).
     const alongLead = northUp ? 0 : lead;
     const northShift = northUp && lead !== headingLead ? lead : 0;
+    // Unequal side margins: aim beside the tip so it appears in the middle of the free band.
+    const sideShift = -freeCentreX * range * Math.tan(fov / 2) * aspect;
     const followPose = (s: number): PoseParams => {
         const fi = idx(s + alongLead);
+        const hh = northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5));
         return {
-            x: sampleAt(tx, fi),
-            y: sampleAt(ty, fi) + northShift,
+            x: sampleAt(tx, fi) + sideShift * Math.cos(hh * DEG),
+            y: sampleAt(ty, fi) + northShift - sideShift * Math.sin(hh * DEG),
             z: sampleAt(tz, fi) * exag,
-            heading: northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5)),
+            heading: hh,
             pitch,
             range,
         };
@@ -572,7 +583,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             umin = Math.min(umin, u); umax = Math.max(umax, u);
             wmin = Math.min(wmin, w); wmax = Math.max(wmax, w);
         }
-        const cu = (umin + umax) / 2;
+        let cu = (umin + umax) / 2;
         let cw = (wmin + wmax) / 2;
         const tanV = Math.tan(fov / 2);
         const tanH = tanV * aspect;
@@ -581,7 +592,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         // Exact fit with a pinhole camera: every track point must land inside the safe area
         // (horizontal ±0.86, vertical between the bottom stats panel and the title).
         const mg = opts.margins ?? {};
-        const SAFE_X = 1 - 2 * clamp(mg.side ?? 0.07, 0, 0.45);
+        const SAFE_LEFT = -(1 - 2 * marginLeft), SAFE_RIGHT = 1 - 2 * marginRight;
         const SAFE_TOP = 1 - 2 * clamp(mg.top ?? 0.14, 0, 0.45);
         const SAFE_BOTTOM = -(1 - 2 * clamp(mg.bottom ?? 0.19, 0, 0.45));
         const bounds = (w: number, r: number) => {
@@ -589,22 +600,23 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             const camW = w - r * sp, camZ = tz0 + r * cp;
             const Fw = sp, Fz = -cp; // forward (looking down at pitch p)
             const Uw = cp, Uz = sp; // screen up
-            let xmax = 0, ymin = Infinity, ymax = -Infinity, behind = false;
+            let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity, behind = false;
             for (let i = 0; i < n; i += stride) {
                 const du = rs.x[i] * rx + rs.y[i] * ry - cu;
                 const dw = rs.x[i] * fx + rs.y[i] * fy - camW;
                 const dz = groundTrack[i] * exag - camZ;
                 const zc = dw * Fw + dz * Fz;
                 if (zc <= 1) { behind = true; break; }
-                xmax = Math.max(xmax, Math.abs(du / (zc * tanH)));
+                const x = du / (zc * tanH);
+                xmin = Math.min(xmin, x); xmax = Math.max(xmax, x);
                 const y = (dw * Uw + dz * Uz) / (zc * tanV);
                 ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
             }
-            return { xmax, ymin, ymax, behind };
+            return { xmin, xmax, ymin, ymax, behind };
         };
         const fits = (w: number, r: number) => {
             const b = bounds(w, r);
-            return !b.behind && b.xmax <= SAFE_X && b.ymax <= SAFE_TOP && b.ymin >= SAFE_BOTTOM;
+            return !b.behind && b.xmax <= SAFE_RIGHT && b.xmin >= SAFE_LEFT && b.ymax <= SAFE_TOP && b.ymin >= SAFE_BOTTOM;
         };
         let r = 700;
         for (let pass = 0; pass < 3; pass++) {
@@ -617,10 +629,11 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             // away than it takes to see all of it, and the intro should not have to zoom *out*.
             r = Math.max(700, hi, minRange);
             if (pass === 2) break;
-            // Re-centre vertically inside the safe band, then fit again.
+            // Re-centre inside the safe area (vertically, and sideways for unequal side margins), then fit again.
             const b = bounds(cw, r);
             const off = (b.ymax + b.ymin) / 2 - (SAFE_TOP + SAFE_BOTTOM) / 2;
             cw += (off * r * tanV) / Math.max(0.2, cp);
+            cu += ((b.xmax + b.xmin) / 2 - (SAFE_RIGHT + SAFE_LEFT) / 2) * r * tanH;
         }
         return { x: rx * cu + fx * cw, y: ry * cu + fy * cw, z: tz0, heading: h, pitch: p, range: r };
     };
@@ -735,9 +748,11 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             const forward = dx * Math.sin(h) + dy * Math.cos(h);
             // Depth of the tip along the view axis (camera sits `range` behind the target).
             const depth = pr[j] + forward * Math.sin(p) - dz * Math.cos(p);
-            const allowed = LIMIT * Math.max(1, depth) * tanH;
-            if (lateral > allowed) { over[j] = lateral - allowed; any = true; }
-            else if (lateral < -allowed) { under[j] = -lateral - allowed; any = true; }
+            // Relative to the middle of the free band; a narrower band allows proportionally less.
+            const rel = lateral - freeCentreX * Math.max(1, depth) * tanH;
+            const allowed = LIMIT * Math.min(1, (1 - marginLeft - marginRight) / 0.86) * Math.max(1, depth) * tanH;
+            if (rel > allowed) { over[j] = rel - allowed; any = true; }
+            else if (rel < -allowed) { under[j] = -rel - allowed; any = true; }
         }
         if (any) {
             const r = Math.round(0.9 * rate), sigma = 0.4 * rate;

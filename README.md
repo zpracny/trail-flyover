@@ -53,12 +53,12 @@ The package is not on npm yet. Install a released version from GitHub; the app p
 `maplibre-gl` (5 or newer):
 
 ```
-npm install https://github.com/zpracny/trail-flyover/releases/download/v0.5.5/trail-flyover-0.5.5.tgz maplibre-gl
+npm install https://github.com/zpracny/trail-flyover/releases/download/v0.5.6/trail-flyover-0.5.6.tgz maplibre-gl
 ```
 
 That is a ready-built package (ES modules with type declarations in `dist/`), pinned by a
 checksum in your lockfile. Installing straight from git also works
-(`npm install github:zpracny/trail-flyover#v0.5.5`); npm then builds the package on install.
+(`npm install github:zpracny/trail-flyover#v0.5.6`); npm then builds the package on install.
 Prefer the tarball on build servers: npm records a git install as `git+ssh://`, which needs an
 SSH key there.
 
@@ -224,6 +224,13 @@ network, say how much of the picture to keep free:
 
 ```ts
 flight: { margins: { top: 0.2, bottom: 0.3, side: 0.07 } }   // fractions of the height / width
+```
+
+A panel on one side only (a stats column on the right of a wide video): `left` / `right` override
+`side` for that edge. The overviews, the follow camera and the place names then use the free part:
+
+```ts
+flight: { margins: { top: 0.14, bottom: 0.08, left: 0.04, right: 0.34 } }
 ```
 
 During the follow flight the trail tip sits at about 60–65 % of the picture height. Above a tall
