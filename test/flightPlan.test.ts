@@ -180,3 +180,30 @@ test('tipPosition: the trail tip sits in the middle of the free band during the 
         }
     }
 });
+
+test('flat north-up follow camera keeps the tip near the middle of a short loop (2 km wide view)', () => {
+    // ~4 km loop with zigzags that ends close to its start, the case of a short hike in a story app.
+    const pts: TrackPoint[] = [];
+    const lat0 = 49.8, lon0 = 13.8, mLat = 1 / 111320, mLon = 1 / (111320 * Math.cos(lat0 * Math.PI / 180));
+    for (let i = 0; i <= 400; i++) {
+        const a = (i / 400) * 2 * Math.PI * 0.95;
+        const r = 600 + 120 * Math.sin(a * 7);
+        pts.push({ lat: lat0 + r * Math.sin(a) * mLat, lon: lon0 + r * 1.4 * Math.cos(a) * mLon });
+    }
+    const aspect = 9 / 16, margins = { top: 0.18, bottom: 0.33 };
+    const range = 2000 / (2 * Math.tan((36.87 * Math.PI) / 360) * aspect);
+    const want = 1 - 2 * (margins.top + 0.5 * (1 - margins.top - margins.bottom));
+    for (const tipPosition of [undefined, 0.5]) {
+        const plan = buildFlightPlan(pts, { duration: 20, aspect, exaggeration: 0, preset: 'topdown', pitch: 0, northUp: true, range, margins, tipPosition });
+        const { intro, moving } = plan.meta;
+        let maxX = 0, sumY = 0, k = 0;
+        for (let t = intro + 0.5; t < intro + moving - 0.5; t += 0.25) {
+            const tip = plan.tipAt(t);
+            const p = projector(plan.poseAt(t), aspect)(tip.lon, tip.lat, 0);
+            maxX = Math.max(maxX, Math.abs(p.x));
+            sumY += p.y; k++;
+        }
+        assert.ok(maxX < 0.35, `tipPosition ${tipPosition}: tip drifts to x = ${maxX.toFixed(2)}`);
+        if (tipPosition !== undefined) assert.ok(Math.abs(sumY / k - want) < 0.12, `mean tip height ${(sumY / k).toFixed(2)}, want ${want.toFixed(2)}`);
+    }
+});

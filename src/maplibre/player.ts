@@ -803,7 +803,21 @@ export class TrailFlyover {
             return;
         }
         // Only the message, with URLs cut at the query string: tile URLs may carry an API key.
-        map.on('error', e => console.warn('[TrailFlyover] map error:', errorText(e.error ?? e)));
+        // A tile that fails (a gap in the coverage, an HTML error page instead of an image) is
+        // reported once per source; dozens of identical warnings told nothing and filled the
+        // console and error trackers on every first open.
+        const tileWarned = new Set<string>();
+        map.on('error', e => {
+            const ev = e as unknown as { sourceId?: string; tile?: unknown; error?: unknown };
+            if (ev.sourceId || ev.tile) {
+                const key = ev.sourceId ?? 'tiles';
+                if (tileWarned.has(key)) return;
+                tileWarned.add(key);
+                console.warn(`[TrailFlyover] tile error in source "${key}" (further tile errors from it are not reported):`, errorText(ev.error ?? e));
+                return;
+            }
+            console.warn('[TrailFlyover] map error:', errorText(ev.error ?? e));
+        });
         map.on('webglcontextlost', () => this.emit('status', this.strings().statusContextLost));
         map.on('webglcontextrestored', () => {
             this.emit('status', '');
