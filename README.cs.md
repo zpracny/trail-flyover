@@ -40,12 +40,16 @@ git clone https://github.com/zpracny/trail-flyover.git && cd trail-flyover
 npm ci
 npm run build && npm run serve      # demo na http://127.0.0.1:8811
 npm run check                       # typy, linter (Biome) a testy
+npm run test:browser                # přehrávač v Chromiu bez okna (jednou: npx playwright install chromium --only-shell)
 npm run build:lib                   # balíček pro aplikace: dist/ (JavaScript a typové deklarace)
 npm run compare                     # plynulost ve srovnání s kamerou na klíčových snímcích
 ```
 
-Testy: 112 testů za ~10 s na skutečném záznamu 121 km, jeho 46km úseku a na umělých i náhodných
-trasách. Stejnou kontrolu spouští GitHub Actions u každého pushe.
+Testy: 115 testů za ~10 s na skutečném záznamu 121 km, jeho 46km úseku a na umělých i náhodných
+trasách. Dalších 8 spouští přehrávač v Chromiu bez okna (asi 1,5 minuty): mapa, linka a její čelo
+ve 3D, 2D i statickém pohledu, export MP4 a WebM ověřený snímek po snímku, zrušení exportu
+a `destroy()` během `load()`. Dlaždice dodává místní testovací server, takže síť není potřeba.
+GitHub Actions spouští obojí u každého pushe a znovu před každým vydáním.
 
 ## Instalace do aplikace
 
