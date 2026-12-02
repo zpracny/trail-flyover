@@ -40,12 +40,16 @@ git clone https://github.com/zpracny/trail-flyover.git && cd trail-flyover
 npm ci
 npm run build && npm run serve      # demo at http://127.0.0.1:8811
 npm run check                       # types, linter (Biome) and tests
+npm run test:browser                # the player in headless Chromium (once: npx playwright install chromium --only-shell)
 npm run build:lib                   # the package apps install: dist/ (JavaScript + type declarations)
 npm run compare                     # smoothness compared with a keyframe camera
 ```
 
-Tests: 112 tests in about 10 s, on a real 121 km recording, a 46 km section of it, and synthetic and
-random tracks. GitHub Actions runs the same checks on every push.
+Tests: 115 tests in about 10 s, on a real 121 km recording, a 46 km section of it, and synthetic and
+random tracks. Another 8 run the player in headless Chromium (about 1.5 minutes): the map, the trail
+and its tip in 3D, 2D and the static view, MP4 and WebM export checked frame by frame, cancelling,
+and `destroy()` during `load()`. Tiles come from a local test server, so no network is needed.
+GitHub Actions runs both on every push, and again before each release.
 
 ## Install into an app
 
