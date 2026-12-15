@@ -312,8 +312,8 @@ connect-src 'self' https://server.arcgisonline.com https://s3.amazonaws.com http
   | `esri-wayback-2022` | `https://wayback.maptiles.arcgis.com` |
   | `cuzk-ortofoto` | `https://ags.cuzk.gov.cz` |
   | `opentopomap` | `https://a.tile.opentopomap.org` (i `b.`, `c.`) |
-  | terén (vždy) | `https://s3.amazonaws.com` |
-  | `fetchPlaceLabels` | `https://tiles.openfreemap.org` (se `source: 'overpass'`: servery Overpass) |
+  | 3D, chybějící GPS výšky, stínování nebo sněhová hranice | `https://s3.amazonaws.com` |
+  | `trailmetrics-*`, `fetchPlaceLabels` | `https://tiles.openfreemap.org` (se `source: 'overpass'`: servery Overpass) |
 
 - `script-src 'unsafe-inline'` je tam kvůli samotnému Next.js, ne kvůli knihovně.
 
@@ -418,10 +418,54 @@ overpass-api.de (FOSSGIS, Německo), overpass.kumi.systems (Švýcarsko) a overp
 (Rakousko); vlastní seznam jde předat v `endpoints`. Overpass bývá přetížený, odpovídá za desítky
 sekund, nebo vůbec. Aplikace s vlastními body zájmu je mají předat rovnou jako `labels`.
 
+## Styly TrailMetrics a výkon náhledu
+
+```ts
+const fly = new TrailFlyover(container, {
+    maplibregl, mode: '3d', basemap: 'esri-satellite',
+    visualStyle: 'cinematic', terrainMode: 'auto', quality: 'auto',
+    trailStyle: 'signature', markers: true, direction: false,
+});
+fly.on('performance', ({ fps, frameP95Ms, loadMs, pixelRatio }) => {
+    console.log({ fps, frameP95Ms, loadMs, pixelRatio });
+});
+await fly.load(points);
+await fly.update({ mode: '2d', basemap: 'trailmetrics-light', flight: { camera: 'static' } });
+fly.play();
+```
+
+Demo při přepnutí mezi 2D a 3D pamatuje poslední podklad pro každý režim. Knihovna zachovává
+výchozí satelitní podklad, ruční převýšení 1,4× a klasickou čáru.
+
+- `visualStyle` upravuje oblohu a barvy rastru. Možnosti jsou `natural`, `cinematic`, `alpine`,
+  `winter` a `mono`. Sníh na snímcích se zapíná samostatně přes `snow`.
+- `terrainMode: 'auto'` vychází z rozdílu 5. a 95. percentilu výšek trasy. Bez GPS výšek
+  použije 1,4×. Pro vlastní hodnotu nastav `terrainMode: 'manual'` a `exaggeration`.
+- `trailStyle` podporuje `classic`, `signature`, `neon`, `elevation` (minimum až maximum),
+  `gradient` (−15 až +15 %) a `speed` (0 až 40 km/h). Při chybějících údajích zůstává čára
+  jednobarevná. Volby `trailGlow`, `markers` a `direction` ovládají záři, start a cíl a šipku.
+- `quality` mění rozlišení náhledu. `eco` omezuje poměr pixelů na 1, `balanced` na 1,25,
+  `ultra` používá plné potřebné rozlišení a `auto` se řídí naměřenými FPS. Číselné
+  `previewPixelRatio` má přednost. Export vždy používá výstupní rozlišení.
+  Při vytvoření mapy omezí Eco a Balanced výchozí cache na 350 a 800 dlaždic na zdroj.
+- Událost `performance` hlásí čas po odeslání prvního snímku včetně plánování, bez čekání
+  na všechny dlaždice. Při přehrávání přidává každých 45 intervalů FPS a 95. percentil délky snímku.
+- Statická plochá 2D mapa vykresluje trasu přes Canvas a během exportu ukládá načtený podklad
+  do bitmapy. Plánování 2D s GPS výškami nevyžaduje výškový model. Stínování a výšková
+  hranice sněhu mohou dál potřebovat výškové dlaždice.
+
+Vektorové styly používají [OpenFreeMap](https://openfreemap.org/quick_start/). Vlastní
+server se schématem OpenMapTiles nastav přes `BasemapDef.vector` jako `{ url, theme }`,
+kde `url` odkazuje na TileJSON. Ve vlastním HUD zachovej atribuci. Při sdílení přidej i do
+popisu nebo titulků „© OpenStreetMap contributors, https://www.openstreetmap.org/copyright“
+podle [pokynů OSMF pro video](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#TV,_film,_or_video_productions).
+Příkaz `node scripts/preview-styles.ts` uloží náhledy z veřejných dlaždic do `out/`.
+
 ## Mapové podklady
 
 | id | Popis | Klíč | Sdílení videa | Otestováno |
 |---|---|---|---|---|
+| `trailmetrics-light`, `trailmetrics-dark`, `trailmetrics-outdoor`, `trailmetrics-mono` | vektorové mapy OpenFreeMap | ne | s atribucí | Light, Dark |
 | `esri-satellite` | Esri World Imagery, celý svět (letní snímky) | ne | osobní, nevýdělečné | ✅ |
 | `cuzk-ortofoto` | ČÚZK Ortofoto, nejostřejší v ČR (letní); za hranicí se podkládá Esri (`fallback`) | ne | volné (CC BY 4.0) | ✅ |
 | `esri-wayback-2022` | archiv Esri 2022: skutečný zimní snímek, sníh ale jen místy (Špičák, Železná Ruda) | ne | osobní, nevýdělečné | ✅ |

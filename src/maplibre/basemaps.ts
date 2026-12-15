@@ -1,9 +1,16 @@
+import { OPENFREEMAP_ATTRIBUTION, OPENFREEMAP_TILEJSON } from '../extras/places.ts';
+import { palettes, type MapTheme } from './styles.ts';
+
 /**
- * Raster basemaps. Each entry is plain data, so host apps can add their own
+ * Raster and OpenMapTiles basemaps. Each entry is plain data, so host apps can add their own
  * (a keyed commercial service, a custom WMTS) without touching the player.
  */
 export interface BasemapDef {
     id: string;
+    /** OpenMapTiles TileJSON URL and palette. Overrides raster tiles. */
+    vector?: { url: string; theme: MapTheme };
+    /** Geographic limits of a raster source. */
+    bounds?: [number, number, number, number];
     label: string;
     /** Tile URL templates. `{apikey}` is replaced from `apiKeys[requiresKey]`. */
     tiles: string[];
@@ -67,6 +74,7 @@ export const BASEMAPS: Record<string, BasemapDef> = {
     },
     'cuzk-ortofoto': {
         id: 'cuzk-ortofoto',
+        bounds: [11.9, 48.4, 18.95, 51.1],
         label: 'Orthophoto of Czechia (ČÚZK)',
         tiles: ['https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/{z}/{y}/{x}'],
         tileSize: 256,
@@ -143,6 +151,17 @@ export const BASEMAPS: Record<string, BasemapDef> = {
         coverage: 'worldwide',
     },
 };
+
+for (const theme of Object.keys(palettes) as MapTheme[]) {
+    const id = 'trailmetrics-' + theme;
+    BASEMAPS[id] = {
+        id, label: 'TrailMetrics ' + theme[0].toUpperCase() + theme.slice(1),
+        vector: { url: OPENFREEMAP_TILEJSON, theme },
+        tiles: [], tileSize: 512, maxzoom: 14, attribution: OPENFREEMAP_ATTRIBUTION,
+        sharing: 'open', background: palettes[theme].land, hillshade: theme === 'outdoor' ? 0.28 : 0,
+        coverage: 'worldwide · vector map',
+    };
+}
 
 export function resolveBasemap(b: string | BasemapDef, apiKeys: Record<string, string | undefined> = {}): BasemapDef {
     const def = typeof b === 'string' ? BASEMAPS[b] : b;

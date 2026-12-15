@@ -231,6 +231,7 @@ export interface FlightPlan {
         ele: Float64Array;
         /** Distance along track in metres (planar, matches distanceAt). */
         s: Float64Array;
+        timestamps?: Float64Array;
     };
     poseAt(t: number): CameraPose;
     /** Distance of the trail tip along `track.s` at time t. */
@@ -855,7 +856,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             camera: isStatic ? 'static' : 'follow', moving: follow, preset: presetId, pitch,
             range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, step, exaggeration: exag,
         },
-        track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS },
+        track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS, timestamps: timeFilled ?? undefined },
         poseAt(t) {
             const f = fj(t);
             return {

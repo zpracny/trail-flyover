@@ -264,6 +264,11 @@ export function drawTip(ctx: CanvasRenderingContext2D, p: ScreenPoint, scale: nu
 }
 
 export interface LabelDrawOptions {
+    /** Put labels beside their anchor on a fixed map, keeping the route visible. */
+    beside?: boolean;
+    /** Fraction visible after testing terrain between camera and place. */
+    visibility?: (lon: number, lat: number) => number;
+    highlight?: boolean;
     /** Most labels on screen at once. Default 6. */
     maxLabels?: number;
     /**
@@ -333,14 +338,17 @@ export function drawLabels(
         const pr = l.endpoint ? Math.max(own, 4) : own;
         const stays = pr >= 4 || l.s <= 0;
         const kept = stays ? 1 : detail * (hold === Infinity || age < hold ? 1 : 1 - smoothstep((age - hold) / 0.8));
+        if (kept * reveal <= 0.02) continue;
         const d = approxDist(f.pose.target.lon, f.pose.target.lat, l.lon, l.lat);
         const near = 1 - smoothstep((d - range * 0.9) / (range * 0.9));
+        if (near * kept * reveal <= 0.02) continue;
         const p = f.project(l.lon, l.lat);
         if (!p) continue;
         // Fades out towards the picture edges and the title / stats bands instead of popping.
         const inside = smoothstep((p.x - left) / soft) * smoothstep((right - p.x) / soft)
             * smoothstep((p.y - top) / soft) * smoothstep((bottom - p.y) / soft);
-        const a = reveal * kept * near * inside;
+        if (inside <= 0.02) continue;
+        const a = reveal * kept * near * inside * (o.visibility?.(l.lon, l.lat) ?? 1);
         if (a <= 0.02) continue;
         candidates.push({ l, p, a, pr, reveal });
     }
@@ -364,8 +372,26 @@ export function drawLabels(
         // still points at the place.
         const edge = 14 * s;
         const rightEdge = o.bands?.right ? right : f.width - edge;
-        const bx = Math.min(Math.max(c.p.x - w / 2, edge), Math.max(edge, rightEdge - w));
-        const by = c.p.y - stem - h;
+        const leftEdge = o.bands?.left ? left : edge;
+        let bx = Math.min(Math.max(c.p.x - w / 2, leftEdge), Math.max(leftEdge, rightEdge - w));
+        let by = c.p.y - stem - h;
+        let anchorX = c.p.x, anchorY = by + h;
+        if (o.beside) {
+            // Fixed geometry keeps the label on the same side during a seek or a fade.
+            const gap = 38 * s;
+            const onLeft = c.p.x - gap - w >= leftEdge;
+            const onRight = c.p.x + gap + w <= rightEdge;
+            if (onLeft || onRight) {
+                const rightSide = onRight && (!onLeft || c.p.x > f.width / 2);
+                bx = rightSide ? c.p.x + gap : c.p.x - gap - w;
+                by = c.p.y - h / 2;
+                anchorX = rightSide ? bx : bx + w;
+                anchorY = c.p.y;
+            } else if (by < top) {
+                by = c.p.y + stem;
+                anchorY = by;
+            }
+        }
         // Where pills would overlap, the one placed earlier wins and this one gets only what the
         // winner leaves — so as one fades out its neighbour fades in (a cross-fade, not a swap).
         let covered = 0;
@@ -384,7 +410,7 @@ export function drawLabels(
         ctx.lineWidth = 2 * s;
         ctx.beginPath();
         ctx.moveTo(c.p.x, c.p.y);
-        ctx.lineTo(c.p.x, by + h + rise);
+        ctx.lineTo(anchorX, anchorY + rise);
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(c.p.x, c.p.y, 6 * s, 0, Math.PI * 2);
@@ -397,9 +423,17 @@ export function drawLabels(
         ctx.shadowColor = 'rgba(0,0,0,0.35)';
         ctx.shadowBlur = 10 * s;
         roundRect(ctx, bx, by + rise, w, h, h / 2);
-        ctx.fillStyle = 'rgba(18,18,20,0.82)';
+        const active = o.highlight && c.l.t !== undefined && Math.abs(f.t - c.l.t) < 0.65;
+        ctx.fillStyle = active ? '#152b32' : 'rgba(18,22,25,0.86)';
         ctx.fill();
         ctx.shadowBlur = 0;
+        if (active) {
+            ctx.strokeStyle = f.accent;
+            ctx.lineWidth = 3 * s;
+            ctx.globalAlpha = alpha * (1 - smoothstep(Math.abs(f.t - c.l.t!) / 0.65));
+            ctx.stroke();
+            ctx.globalAlpha = alpha;
+        }
         ctx.fillStyle = '#fff';
         ctx.fillText(text, bx + w / 2, by + rise + h / 2 + 1 * s);
     }
@@ -535,7 +569,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
 
     // Soft vignettes for legibility
     let g = ctx.createLinearGradient(0, 0, 0, H * 0.2);
-    g.addColorStop(0, 'rgba(0,0,0,0.45)');
+    g.addColorStop(0, 'rgba(8,16,24,0.64)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H * 0.2);
@@ -544,7 +578,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
     const shade = profileOn ? 0.68 : 0.78;
     g = ctx.createLinearGradient(0, H * shade, 0, H);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(0,0,0,0.55)');
+    g.addColorStop(1, 'rgba(8,16,24,0.76)');
     ctx.fillStyle = g;
     ctx.fillRect(0, H * shade, W, H * (1 - shade));
 
@@ -597,7 +631,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
 
     // Attribution (required by tile providers): always complete — wrapped, never cut off.
     ctx.font = `400 ${Math.round(14 * s)}px ${FONT}`;
-    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'bottom';
     const lines = wrapText(ctx, f.attribution, W - 24 * s);

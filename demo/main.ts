@@ -1,7 +1,7 @@
 import * as maplibregl from 'maplibre-gl';
 import {
     TrailFlyover, parseGpx, BASEMAPS, LABEL_REACH, fetchPlaceLabels, formatDistance, drawDefaultHud,
-    type TrackPoint, type FlyoverLabel, type PresetId, type VideoFormat, type HudFrame, type FlightStop,
+    type VisualStyle, type Quality, type TrailStyle, type TrackPoint, type FlyoverLabel, type PresetId, type VideoFormat, type HudFrame, type FlightStop,
 } from '../src/index.ts';
 
 const OUTPUTS = {
@@ -23,6 +23,13 @@ const state = {
     snow: false,
     snowline: 0,
     basemap: 'esri-satellite',
+    maps: { '3d': 'esri-satellite', '2d': 'trailmetrics-light' },
+    visualStyle: 'cinematic' as VisualStyle,
+    autoTerrain: true,
+    markers: true,
+    direction: false,
+    trailStyle: 'signature' as TrailStyle,
+    quality: 'auto' as Quality,
     preset: 'drone' as PresetId,
     duration: 0,
     exaggeration: 1.4,
@@ -71,7 +78,7 @@ async function apply(patch: Parameters<TrailFlyover['update']>[0]) {
 }
 
 function snowOptions() {
-    return state.snow ? { snowline: state.snowline || null } : false;
+    return state.snow && !BASEMAPS[state.basemap].vector ? { snowline: state.snowline || null } : false;
 }
 
 /** Demo stops: three places, a quarter, a half and three quarters of the way, 3 s each. */
@@ -139,7 +146,13 @@ function renderMeta() {
     const plan = fly?.flightPlan;
     if (!plan) return;
     const m = plan.meta;
+    const data = state.trailStyle;
+    const valid = data === 'speed' ? !!plan.track.timestamps : !!plan.profile;
+    $('legend').hidden = !['gradient', 'speed', 'elevation'].includes(data);
+    $('legendText').textContent = !valid ? 'Missing track data · using solid line' : data === 'speed'
+        ? '0 → 40+ km/h' : data === 'gradient' ? '−15% → flat → +15%' : `${Math.round(plan.profile!.min)} → ${Math.round(plan.profile!.max)} m`;
     const rows: Array<[string, string, string?]> = [
+        ['Terrain', m.exaggeration ? `${m.exaggeration}×` : 'Flat'],
         ['Track length', formatDistance(plan.length)],
         ['Video', `${plan.duration.toFixed(1)} s (intro ${m.intro.toFixed(1)} s, outro ${m.outro.toFixed(1)} s${plan.stops.length ? `, ${plan.stops.length} stops` : ''})`],
         ['Camera', `${m.camera === 'static' ? 'static, ' : ''}${(m.range / 1000).toFixed(1)} km from the target, pitch ${Math.round(m.pitch)}°`],
@@ -191,6 +204,12 @@ async function createPlayer() {
         maplibregl,
         output: OUTPUTS[state.aspect],
         basemap: state.basemap,
+        visualStyle: state.visualStyle,
+        terrainMode: state.autoTerrain ? 'auto' : 'manual',
+        markers: state.markers,
+        direction: state.direction,
+        trailStyle: state.trailStyle,
+        quality: state.quality,
         exaggeration: state.exaggeration,
         flight: flightOptions(),
         labels: state.labelsOn ? state.labels : [],
@@ -214,6 +233,11 @@ async function createPlayer() {
         $('play').textContent = s === 'playing' ? '⏸ Pause' : '▶ Play';
         if (s === 'playing') { pacing.last = 0; pacing.deltas = []; }
         if (s === 'paused' || s === 'ended') reportPacing();
+    });
+    player.on('performance', m => {
+        if (fly !== player) return;
+        const pacing = m.fps ? ` · ${m.fps.toFixed(0)} fps · p95 ${m.frameP95Ms.toFixed(0)} ms` : '';
+        $('performance').textContent = `Plan & first frame ${Math.round(m.loadMs)} ms · ${m.pixelRatio}×${pacing}`;
     });
     player.on('status', s => status(s));
     await player.load(state.points, { title: state.name, subtitle: state.subtitle });
@@ -309,11 +333,17 @@ for (const b of Object.values(BASEMAPS)) bmSelect.add(new Option(b.label, b.id))
 bmSelect.value = state.basemap;
 const showBasemapHint = () => {
     const b = BASEMAPS[state.basemap];
+    $('rasterOptions').hidden = !!b.vector;
+    $('relief').hidden = state.mode === '2d';
     const sharing = {
         open: 'Sharing the video: open licence, the credit in the video is enough.',
         personal: 'Sharing the video: fine for personal, non-commercial posts (the credit is in the video).',
         no: '⚠️ The provider’s terms do not allow exporting the map and sharing it outside the app.',
     }[b.sharing ?? 'personal'];
+    if (b.vector) {
+        $('basemapHint').textContent = 'OpenFreeMap · Include © OpenStreetMap contributors and openstreetmap.org/copyright in your video description.';
+        return;
+    }
     $('basemapHint').textContent = `${b.coverage ? `Coverage: ${b.coverage}. ` : ''}${sharing}`;
 };
 showBasemapHint();
@@ -321,7 +351,8 @@ showBasemapHint();
 bmSelect.onchange = async () => {
     state.basemap = bmSelect.value;
     showBasemapHint();
-    await apply({ basemap: state.basemap });
+    state.maps[state.mode] = state.basemap;
+    await apply({ basemap: state.basemap, snow: snowOptions() });
 };
 
 $('aspect').onclick = async e => {
@@ -337,7 +368,9 @@ $('mode').onclick = async e => {
     state.mode = v;
     setPressed('mode', v);
     dimPreset();
-    await apply({ mode: v });
+    bmSelect.value = state.basemap = state.maps[v];
+    showBasemapHint();
+    await apply({ mode: v, basemap: state.basemap, snow: snowOptions() });
 };
 /** Camera style presets only apply to a flying 3D camera. */
 function dimPreset() {
@@ -386,6 +419,31 @@ $('preset').onclick = async e => {
 ($('duration') as HTMLInputElement).onchange = async () => {
     await apply({ flight: flightOptions() });
 };
+$<HTMLSelectElement>('look').onchange = async () => {
+    state.visualStyle = $<HTMLSelectElement>('look').value as VisualStyle;
+    await apply({ visualStyle: state.visualStyle });
+};
+$<HTMLSelectElement>('quality').onchange = async () => {
+    state.quality = $<HTMLSelectElement>('quality').value as Quality;
+    await apply({ quality: state.quality });
+};
+$<HTMLSelectElement>('trailStyle').onchange = async () => {
+    state.trailStyle = $<HTMLSelectElement>('trailStyle').value as TrailStyle;
+    await apply({ trailStyle: state.trailStyle });
+};
+$<HTMLInputElement>('direction').onchange = async () => {
+    state.direction = $<HTMLInputElement>('direction').checked;
+    await apply({ direction: state.direction });
+};
+$<HTMLInputElement>('markers').onchange = async () => {
+    state.markers = $<HTMLInputElement>('markers').checked;
+    await apply({ markers: state.markers });
+};
+$<HTMLInputElement>('autoTerrain').onchange = async () => {
+    state.autoTerrain = $<HTMLInputElement>('autoTerrain').checked;
+    $('manualTerrain').hidden = state.autoTerrain;
+    await apply({ terrainMode: state.autoTerrain ? 'auto' : 'manual' });
+};
 ($('exaggeration') as HTMLInputElement).oninput = e => {
     state.exaggeration = Number((e.target as HTMLInputElement).value);
     $('exLabel').textContent = `${state.exaggeration.toFixed(1)}×`;
@@ -412,10 +470,14 @@ $('preset').onclick = async e => {
 };
 
 $('play').onclick = () => fly?.toggle();
+let scrubFrame = 0;
 ($('scrub') as HTMLInputElement).oninput = e => {
     if (!fly) return;
     fly.pause();
-    fly.seek((Number((e.target as HTMLInputElement).value) / 1000) * fly.duration);
+    const player = fly;
+    const time = (Number((e.target as HTMLInputElement).value) / 1000) * player.duration;
+    cancelAnimationFrame(scrubFrame);
+    scrubFrame = requestAnimationFrame(() => { if (fly === player) player.seek(time); });
 };
 $('openGpx').onclick = () => $('gpx').click();
 ($('gpx') as HTMLInputElement).onchange = async e => {

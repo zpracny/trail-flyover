@@ -31,3 +31,6 @@ export { readMvtPoints } from './extras/mvt.ts';
 export type { MvtPoint, MvtValue } from './extras/mvt.ts';
 export { snowifyPixels, registerSnowProtocol, snowTileUrl } from './effects/snow.ts';
 export type { SnowOptions } from './effects/snow.ts';
+export type { VisualStyle, MapTheme } from './maplibre/styles.ts';
+export type { Quality, PreviewStats } from './maplibre/performance.ts';
+export type { TrailStyle } from './maplibre/trail.ts';

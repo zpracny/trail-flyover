@@ -14,7 +14,7 @@
  */
 import type * as MapLibre from 'maplibre-gl';
 import type { Feature, FeatureCollection } from 'geojson';
-import { buildFlightPlan, type FlightOptions, type FlightPlan, type CameraPose } from '../core/flightPlan.ts';
+import { buildFlightPlan, type FlightOptions, type FlightPlan, type CameraPose, type ElevationSampler } from '../core/flightPlan.ts';
 import { loadTerrariumSampler, expandBBox, TERRARIUM_URL } from '../core/terrarium.ts';
 import type { TrackPoint } from '../core/geo.ts';
 import { resolveBasemap, BASEMAPS, type BasemapDef } from './basemaps.ts';
@@ -26,6 +26,9 @@ import { encodeVideo, type VideoFormat, type EncodedVideo } from '../export/enco
 import { registerSnowProtocol, snowTileUrl, type SnowOptions } from '../effects/snow.ts';
 import { errorText } from '../core/urls.ts';
 import { resolveStrings, type Locale, type Strings } from '../core/i18n.ts';
+import { atmosphere, grading, relief, terrainVisibility, vectorLayers, type VisualStyle } from './styles.ts';
+import { PreviewMonitor, type PreviewStats, type Quality } from './performance.ts';
+import { drawDirection, drawMarkers, segmentColor, StaticRoute, trailPaint, type TrailStyle } from './trail.ts';
 
 type MapLibreGL = typeof MapLibre;
 
@@ -47,6 +50,9 @@ export interface TrailFlyoverOptions {
     mode?: '3d' | '2d';
     /** Terrain exaggeration (3D). Default 1.4. */
     exaggeration?: number;
+    terrainMode?: 'auto' | 'manual';
+    visualStyle?: VisualStyle;
+    quality?: Quality;
     /** Winter filter: snow-covered look on any basemap. false/undefined = off. */
     snow?: false | SnowOptions;
     /** Hillshade 0–1; null = basemap default. */
@@ -89,6 +95,11 @@ export interface TrailFlyoverOptions {
     colors?: { trail?: string; casing?: string; ghost?: string; accent?: string };
     /** Show the remaining route faintly ahead of the tip. Default true. */
     ghostTrail?: boolean;
+    trailStyle?: TrailStyle;
+    trailGlow?: boolean;
+    markers?: boolean;
+    /** Direction chevron ahead of the moving dot. */
+    direction?: boolean;
     /**
      * Elevation profile in the built-in panel, above the stats. Default false. With your own
      * `hud`, draw it yourself with `drawElevationProfile(ctx, f, rect)`.
@@ -160,9 +171,8 @@ type EventMap = {
     time: number;
     state: 'idle' | 'playing' | 'paused' | 'ended' | 'busy';
     status: string;
+    performance: PreviewStats;
 };
-
-const DEFAULT_COLORS = { trail: '#ff7a1a', casing: '#4a2200', ghost: '#ffffff', accent: '#ff7a1a' };
 
 /**
  * setTimeout started from a fresh task (a MessageChannel message), not from inside the previous
@@ -191,6 +201,12 @@ export class TrailFlyover {
     private still: HTMLCanvasElement | null = null;
     /** Pending overlay refresh while paused (see `refreshHudWhenPaused`). */
     private hudRaf = 0;
+    private readonly monitor = new PreviewMonitor();
+    private loadMs = 0;
+    private readonly terrainCache = new Map<string, Float32Array>();
+    private staticRoute: StaticRoute | null = null;
+    private terrain: ElevationSampler | null = null;
+    private fixedPose: CameraPose | null = null;
     private map: MapLibre.Map | null = null;
     private basemap: BasemapDef;
     private plan: FlightPlan | null = null;
@@ -284,6 +300,7 @@ export class TrailFlyover {
         this.pause();
         this.points = points;
         this.meta = { title: meta.title ?? '', subtitle: meta.subtitle ?? '' };
+        this.loadAbort?.abort();
         const gen = ++this.gen;
         await this.enqueue(() => this.rebuild(gen));
     }
@@ -292,27 +309,41 @@ export class TrailFlyover {
     async update(patch: Partial<Omit<TrailFlyoverOptions, 'maplibregl' | 'output' | 'pixelRatio'>>) {
         this.assertIdle();
         const next = { ...this.opts, ...patch, flight: { ...this.opts.flight, ...patch.flight } };
-        const styleChanged = patch.basemap !== undefined || patch.apiKeys !== undefined || patch.snow !== undefined;
+        const sourceChanged = 'basemap' in patch || 'apiKeys' in patch || 'snow' in patch;
+        const styleChanged = sourceChanged || 'visualStyle' in patch;
+        const terrainChanged = 'terrainUrl' in patch && next.terrainUrl !== this.opts.terrainUrl;
         // Validate first (unknown basemap, missing API key) so a rejected update changes nothing.
         const basemap = styleChanged ? resolveBasemap(next.basemap ?? 'esri-satellite', next.apiKeys) : this.basemap;
         this.opts = next;
         this.basemap = basemap;
-        const needsPlan = patch.flight !== undefined || patch.exaggeration !== undefined || patch.mode !== undefined
+        const needsPlan = terrainChanged || 'flight' in patch || 'exaggeration' in patch || 'terrainMode' in patch || 'mode' in patch
             || 'elevationProfile' in patch || 'hud' in patch;
         // `in`, not `!== undefined`: passing undefined resets the option to its default.
-        const needsLabels = 'labels' in patch || 'labelReach' in patch || 'labelMinGap' in patch
+        const needsLabels = 'markers' in patch || 'labels' in patch || 'labelReach' in patch || 'labelMinGap' in patch
             || 'keepEndpointLabels' in patch || 'endpointRadius' in patch;
+        if (needsPlan) this.loadAbort?.abort();
         const gen = needsPlan && this.points.length ? ++this.gen : this.gen;
         await this.enqueue(async () => {
             if (this.destroyed) return;
             if (this.map) {
-                if (styleChanged) {
-                    this.swapBasemap();
-                    this.map.setSky(this.sky());
+                if (terrainChanged) {
+                    const tiles = [this.opts.terrainUrl ?? TERRARIUM_URL];
+                    for (const id of ['dem-terrain', 'dem-hillshade']) this.map.getSource<MapLibre.RasterDEMTileSource>(id)?.setTiles(tiles);
                 }
-                if (patch.hillshade !== undefined || patch.basemap !== undefined) this.applyHillshade();
-                if (patch.colors !== undefined || patch.ghostTrail !== undefined) this.applyTrailPaint();
-                if (patch.mode !== undefined) this.applyMode();
+                if (sourceChanged || (terrainChanged && this.opts.snow)) this.swapBasemap();
+                else if ('visualStyle' in patch && !this.basemap.vector) this.applyGrading();
+                if (styleChanged) this.map.setSky(this.sky());
+                if ('hillshade' in patch || styleChanged) this.applyHillshade();
+                if (!needsPlan && this.plan && 'trailStyle' in patch) {
+                    this.setTrailData();
+                } else if (styleChanged || 'colors' in patch || 'ghostTrail' in patch || 'trailGlow' in patch) {
+                    this.staticRoute = null;
+                    this.applyTrailPaint();
+                }
+                if ('quality' in patch || 'previewPixelRatio' in patch) {
+                    this.monitor.reset(Infinity);
+                    this.usePreviewResolution();
+                }
             }
             if (needsPlan && this.points.length) {
                 const wasPlaying = this.playing;
@@ -332,6 +363,7 @@ export class TrailFlyover {
     play() {
         if (!this.plan || !this.map || this.busy || this.destroyed) return;
         if (this.t >= this.duration - 1e-3) this.seek(0);
+        this.monitor.reset();
         this.playing = true;
         this.playWall = performance.now();
         this.playT = this.t;
@@ -413,6 +445,7 @@ export class TrailFlyover {
             const onData = (e: object) => { if ('tile' in e && e.tile) st.tilesLoaded++; };
             map.on('data', onData);
             let slowFrames = 0;
+            let background: HTMLCanvasElement | null = null;
             try {
                 const video = await encodeVideo({
                     format: o.format ?? 'mp4',
@@ -431,12 +464,18 @@ export class TrailFlyover {
                         this.updateSegments(plan.distanceAt(t));
                         // Budget like a render farm: patient at first, faster if the network is slow.
                         // settle() ends with a fresh redraw of exactly this camera.
-                        const ok = await this.settle(slowFrames > 3 ? 1500 : 6000, st);
+                        const ok = !!background || await this.settle(slowFrames > 3 ? 1500 : 6000, st);
                         if (!ok) { slowFrames++; st.timeouts++; }
                         if (this.destroyed) throw new DOMException('The player was destroyed', 'AbortError');
                         const d0 = performance.now();
                         this.drawHud(t, pose);
-                        ctx.drawImage(map.getCanvas(), 0, 0, this.output.width, this.output.height);
+                        if (ok && !background && this.flatStatic()) {
+                            background = document.createElement('canvas');
+                            background.width = this.output.width;
+                            background.height = this.output.height;
+                            background.getContext('2d')!.drawImage(map.getCanvas(), 0, 0, background.width, background.height);
+                        }
+                        ctx.drawImage(background ?? map.getCanvas(), 0, 0, this.output.width, this.output.height);
                         ctx.drawImage(this.hudCanvas, 0, 0);
                         st.overlay += performance.now() - d0;
                         this.emit('time', t);
@@ -499,6 +538,9 @@ export class TrailFlyover {
         this.gen++;
         this.loadAbort?.abort();
         cancelAnimationFrame(this.hudRaf);
+        this.terrain = null;
+        this.staticRoute = null;
+        this.terrainCache.clear();
         this.resizeObs.disconnect();
         this.map?.remove();
         this.map = null;
@@ -592,7 +634,9 @@ export class TrailFlyover {
         const o = this.opts.previewPixelRatio ?? 'auto';
         if (typeof o === 'number') return o;
         const dpr = typeof devicePixelRatio === 'number' ? devicePixelRatio : 1;
-        return Math.min(this.pixelRatio, Math.max(0.5, Math.ceil(this.displayScale * dpr * 4) / 4));
+        const cap = this.opts.quality === 'eco' ? 1 : this.opts.quality === 'balanced' ? 1.25 :
+            this.opts.quality === 'auto' ? this.monitor.cap : Infinity;
+        return Math.min(cap, this.pixelRatio, Math.max(0.5, Math.ceil(this.displayScale * dpr * 4) / 4));
     }
 
     private usePreviewResolution() {
@@ -633,6 +677,7 @@ export class TrailFlyover {
     private async rebuild(gen: number, keepFraction = 0) {
         const stale = () => gen !== this.gen || this.destroyed;
         if (stale()) return;
+        const started = performance.now();
         const points = this.points;
         const exaggeration = this.is2d() ? 0 : this.opts.exaggeration ?? 1.4;
         const aspect = this.output.width / this.output.height;
@@ -640,32 +685,39 @@ export class TrailFlyover {
         // 1) quick plan without DEM → camera distance → how much terrain around the track we need
         const flight = this.flightOptions();
         const rough = buildFlightPlan(points, { ...flight, aspect, exaggeration });
+        const auto = !this.is2d() && this.opts.terrainMode === 'auto';
+        const needDEM = !this.is2d() || !rough.profile;
         let terrain = null;
         this.loadAbort?.abort();
         const abort = new AbortController();
         this.loadAbort = abort;
-        try {
-            this.emit('status', this.strings().statusElevation);
-            const lon = rough.track.lon, lat = rough.track.lat;
-            let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
-            for (let i = 0; i < lon.length; i++) {
-                west = Math.min(west, lon[i]); east = Math.max(east, lon[i]);
-                south = Math.min(south, lat[i]); north = Math.max(north, lat[i]);
+        if (needDEM) {
+            try {
+                this.emit('status', this.strings().statusElevation);
+                const lon = rough.track.lon, lat = rough.track.lat;
+                let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+                for (let i = 0; i < lon.length; i++) {
+                    west = Math.min(west, lon[i]); east = Math.max(east, lon[i]);
+                    south = Math.min(south, lat[i]); north = Math.max(north, lat[i]);
+                }
+                // A flying camera needs the ground under its whole path; a static one only under the track.
+                const around = this.is2d() || rough.meta.camera === 'static' ? 1000 : rough.meta.range * 2 + 1000;
+                terrain = await loadTerrariumSampler(expandBBox({ west, east, south, north }, around), {
+                    url: this.opts.terrainUrl, cache: this.terrainCache,
+                    signal: abort.signal,
+                });
+            } catch (err) {
+                if (!stale()) console.warn('[TrailFlyover] DEM unavailable, using GPS elevations:', errorText(err));
             }
-            // A flying camera needs the ground under its whole path; a static one only under the track.
-            const around = rough.meta.camera === 'static' ? 1000 : rough.meta.range * 2 + 1000;
-            terrain = await loadTerrariumSampler(expandBBox({ west, east, south, north }, around), {
-                url: this.opts.terrainUrl,
-                signal: abort.signal,
-            });
-        } catch (err) {
-            if (!stale()) console.warn('[TrailFlyover] DEM unavailable, using GPS elevations:', errorText(err));
         }
         if (stale()) return;
         // 2) final plan with ground heights for camera clearance
-        const plan = buildFlightPlan(points, { ...flight, aspect, exaggeration, terrain });
+        const factor = auto ? relief(rough.profile) : exaggeration;
+        const plan = needDEM ? buildFlightPlan(points, { ...flight, aspect, exaggeration: factor, terrain }) : rough;
         await this.ensureMap(plan);
         if (stale()) return;
+        this.terrain = terrain;
+        this.fixedPose = null;
         this.plan = plan;
         this.setTrailData();
         this.placeLabels();
@@ -673,19 +725,44 @@ export class TrailFlyover {
         this.emit('status', '');
         this.t = keepFraction * this.plan.duration;
         this.renderFrame(this.t);
+        if (stale() || !this.map) return;
+        this.loadMs = performance.now() - started;
+        this.emit('performance', { loadMs: this.loadMs, fps: 0, frameP95Ms: 0, pixelRatio: this.map!.getPixelRatio() });
         this.emit('time', this.t);
         this.emit('state', 'idle');
     }
 
-    private buildStyle(): MapLibre.StyleSpecification {
+    private baseSource(): MapLibre.SourceSpecification {
         const b = this.basemap;
+        if (b.vector) return { type: 'vector', url: b.vector.url, attribution: b.attribution };
+        return { type: 'raster', tiles: this.baseTiles(), tileSize: b.tileSize, maxzoom: b.maxzoom,
+            ...(b.bounds ? { bounds: b.bounds } : {}), attribution: b.attribution };
+    }
+
+    private applyGrading() {
+        for (const [id, base] of [['base', this.basemap], ['base-fallback', this.fallbackDef()]] as const) {
+            if (!base || !this.map?.getLayer(id)) continue;
+            const paint: MapLibre.RasterLayerSpecification['paint'] = { ...base.paint, ...grading[this.opts.visualStyle ?? 'natural'] };
+            for (const prop of ['raster-saturation', 'raster-contrast', 'raster-brightness-min', 'raster-hue-rotate'] as const) {
+                this.map.setPaintProperty(id, prop, paint[prop]);
+            }
+        }
+    }
+
+    private baseLayers(): MapLibre.LayerSpecification[] {
+        const b = this.basemap;
+        if (b.vector) return vectorLayers(b.vector.theme);
+        return [{ id: 'base', type: 'raster', source: 'base',
+            paint: { 'raster-fade-duration': 0, ...b.paint, ...grading[this.opts.visualStyle ?? 'natural'] } }];
+    }
+
+    private buildStyle(plan: FlightPlan): MapLibre.StyleSpecification {
         const terrainUrl = this.opts.terrainUrl ?? TERRARIUM_URL;
-        const tiles = this.baseTiles();
         const dem = { type: 'raster-dem' as const, tiles: [terrainUrl], tileSize: 256, maxzoom: 14, encoding: 'terrarium' as const };
         return {
             version: 8,
             sources: {
-                base: { type: 'raster', tiles, tileSize: b.tileSize, maxzoom: b.maxzoom, attribution: b.attribution },
+                base: this.baseSource(),
                 ...this.fallbackSource(),
                 'dem-terrain': dem,
                 'dem-hillshade': dem,
@@ -693,9 +770,9 @@ export class TrailFlyover {
             layers: [
                 { id: 'background', type: 'background', paint: { 'background-color': this.backgroundColor() } },
                 ...this.fallbackLayer(),
-                { id: 'base', type: 'raster', source: 'base', paint: { 'raster-fade-duration': 0, ...(b.paint ?? {}) } },
+                ...this.baseLayers(),
             ],
-            ...(this.is2d() ? {} : { terrain: { source: 'dem-terrain', exaggeration: this.opts.exaggeration ?? 1.4 } }),
+            ...(this.is2d() ? {} : { terrain: { source: 'dem-terrain', exaggeration: plan.meta.exaggeration } }),
             sky: this.sky(),
         };
     }
@@ -717,42 +794,38 @@ export class TrailFlyover {
 
     private fallbackLayer(): MapLibre.LayerSpecification[] {
         const f = this.fallbackDef();
-        return f ? [{ id: 'base-fallback', type: 'raster', source: 'base-fallback', paint: { 'raster-fade-duration': 0, ...(f.paint ?? {}) } } as MapLibre.LayerSpecification] : [];
+        return f ? [{ id: 'base-fallback', type: 'raster', source: 'base-fallback', paint: { 'raster-fade-duration': 0, ...f.paint, ...grading[this.opts.visualStyle ?? 'natural'] } } as MapLibre.LayerSpecification] : [];
     }
 
     private sky(): MapLibre.SkySpecification {
-        const winter = !!this.opts.snow;
-        return {
-            'sky-color': winter ? '#8fb0cf' : '#6fa5dc',
-            'horizon-color': winter ? '#e7edf2' : '#dce7ef',
-            'fog-color': winter ? '#e7edf2' : '#dce7ef',
-            'sky-horizon-blend': 0.6,
-            'horizon-fog-blend': 0.75,
-            'fog-ground-blend': winter ? 0.75 : 0.82,
-            'atmosphere-blend': 0,
-        };
+        return atmosphere(this.opts.visualStyle, !!this.opts.snow);
     }
 
     private attribution() {
         const parts = [this.basemap.attribution];
         const fb = this.fallbackDef();
         if (fb) parts.push(fb.attribution);
-        if (!this.is2d() || (this.opts.snow && this.opts.snow.snowline != null)) parts.push(this.strings().terrainCredit);
+        if (!this.is2d() || this.shading() > 0 || (this.opts.snow && this.opts.snow.snowline != null)) parts.push(this.strings().terrainCredit);
         return parts.join(' · ');
     }
 
     private applyMode() {
         const map = this.map;
         if (!map) return;
-        if (this.is2d()) map.setTerrain(null);
-        else map.setTerrain({ source: 'dem-terrain', exaggeration: this.opts.exaggeration ?? 1.4 });
+        const current = map.getTerrain();
+        const exaggeration = this.plan!.meta.exaggeration;
+        if (this.is2d()) {
+            if (current) map.setTerrain(null);
+        } else if (!current || current.exaggeration !== exaggeration) {
+            map.setTerrain({ source: 'dem-terrain', exaggeration });
+        }
     }
 
     private async ensureMap(plan: FlightPlan) {
         if (this.map) return;
         const map = new this.ml.Map({
             container: this.mapDiv,
-            style: this.buildStyle(),
+            style: this.buildStyle(plan),
             center: [plan.track.lon[0], plan.track.lat[0]],
             zoom: 11,
             interactive: false,
@@ -765,7 +838,8 @@ export class TrailFlyover {
             // only ~85 tiles for a 720×900 view. Lift the view-based cap so maxTileCacheSize rules.
             // Measured on Iris Xe: 51 km track steadiest at ~350–900; 3000 was slower; 128 km track needed ~1500.
             // Long fast flights see many more distinct tiles: 51 km → ~760, 128 km+ → 1500 (measured).
-            maxTileCacheSize: this.opts.maxTileCacheSize ?? Math.round(Math.min(1500, 350 + (plan.length / 1000) * 8)),
+            maxTileCacheSize: this.opts.maxTileCacheSize ?? Math.round(Math.min(
+                this.opts.quality === 'eco' ? 350 : this.opts.quality === 'balanced' ? 800 : 1500, 350 + (plan.length / 1000) * 8)),
             maxTileCacheZoomLevels: 1000,
             canvasContextAttributes: { preserveDrawingBuffer: true, antialias: true },
         });
@@ -834,14 +908,16 @@ export class TrailFlyover {
 
     /** What shows through where a tile has not arrived yet (see BasemapDef.background). */
     private backgroundColor() {
-        return this.opts.snow ? '#dfe5ea' : (this.basemap.background ?? '#c9d3d9');
+        return this.opts.snow && !this.basemap.vector ? '#dfe5ea' : (this.basemap.background ?? '#c9d3d9');
     }
 
     private swapBasemap() {
         const map = this.map;
         if (!map) return;
-        const b = this.basemap;
         if (map.getLayer('background')) map.setPaintProperty('background', 'background-color', this.backgroundColor());
+        for (const layer of map.getStyle().layers) {
+            if ('source' in layer && layer.source === 'base') map.removeLayer(layer.id);
+        }
         for (const id of ['base', 'base-fallback']) {
             if (map.getLayer(id)) map.removeLayer(id);
             if (map.getSource(id)) map.removeSource(id);
@@ -852,15 +928,19 @@ export class TrailFlyover {
             for (const [id, src] of Object.entries(this.fallbackSource())) map.addSource(id, src);
             for (const layer of this.fallbackLayer()) map.addLayer(layer, firstAbove);
         }
-        map.addSource('base', { type: 'raster', tiles: this.baseTiles(), tileSize: b.tileSize, maxzoom: b.maxzoom, attribution: b.attribution });
-        const before = map.getLayer('hillshade') ? 'hillshade' : map.getLayer('trail-ghost') ? 'trail-ghost' : undefined;
-        map.addLayer({ id: 'base', type: 'raster', source: 'base', paint: { 'raster-fade-duration': 0, ...(b.paint ?? {}) } } as MapLibre.LayerSpecification, before);
+        map.addSource('base', this.baseSource());
+        for (const layer of this.baseLayers()) map.addLayer(layer, firstAbove);
+    }
+
+    private shading() {
+        return this.opts.hillshade ?? (this.opts.visualStyle === 'alpine' && !this.basemap.vector
+            ? Math.max(this.basemap.hillshade, 0.18) : this.basemap.hillshade);
     }
 
     private applyHillshade() {
         const map = this.map;
         if (!map) return;
-        const strength = this.opts.hillshade ?? this.basemap.hillshade;
+        const strength = this.shading();
         if (map.getLayer('hillshade')) map.removeLayer('hillshade');
         if (strength <= 0) return;
         map.addLayer(
@@ -880,7 +960,19 @@ export class TrailFlyover {
     }
 
     private colors() {
-        return { ...DEFAULT_COLORS, ...this.opts.colors };
+        const b = this.basemap;
+        const light = !!this.opts.snow || (b.vector ? b.vector.theme !== 'dark' : b.id === 'esri-light');
+        const paint = trailPaint(this.opts.trailStyle, light, this.opts.colors, this.opts.trailGlow);
+        if (this.opts.trailStyle && this.opts.trailStyle !== 'classic') {
+            const k = Math.max(0.65, Math.min(this.output.width, this.output.height) / (1080 * this.pixelRatio / 1.5));
+            paint.width *= k;
+            paint.outer *= k;
+        }
+        return paint;
+    }
+
+    private flatStatic() {
+        return this.plan?.meta.camera === 'static' && this.plan.meta.exaggeration === 0 && this.plan.meta.pitch === 0 && this.is2d();
     }
 
     /** Trail split into short segments; feature-state "on" reveals them as the tip passes. */
@@ -889,16 +981,18 @@ export class TrailFlyover {
         const plan = this.plan!;
         const { lon, lat, s } = plan.track;
         const n = lon.length;
+        this.staticRoute = null;
         const segLen = Math.max(plan.meta.step, Math.min(60, Math.max(5, plan.meta.range / 80)));
         const k = Math.max(1, Math.round(segLen / plan.meta.step));
         const features: Feature[] = [];
         const ends: number[] = [];
         const starts: number[] = [];
-        for (let i = 0, id = 0; i < n - 1; i += k, id++) {
+        for (let i = 0, id = 0; !this.flatStatic() && i < n - 1; i += k, id++) {
             const j = Math.min(n - 1, i + k);
             const coords: number[][] = [];
             for (let q = i; q <= j; q++) coords.push([lon[q], lat[q]]);
-            features.push({ type: 'Feature', id, properties: {}, geometry: { type: 'LineString', coordinates: coords } });
+            const color = segmentColor(plan, this.opts.trailStyle, i);
+            features.push({ type: 'Feature', id, properties: color ? { color } : {}, geometry: { type: 'LineString', coordinates: coords } });
             ends.push(s[j]);
             starts.push(i);
         }
@@ -911,12 +1005,17 @@ export class TrailFlyover {
             geometry: { type: 'LineString', coordinates: Array.from(lon, (x, i) => [x, lat[i]]) },
         };
         const segData: FeatureCollection = { type: 'FeatureCollection', features };
-        for (const id of ['trail-active', 'trail-casing', 'trail-ghost']) if (map.getLayer(id)) map.removeLayer(id);
+        for (const id of ['trail-active', 'trail-casing', 'trail-glow', 'trail-ghost']) if (map.getLayer(id)) map.removeLayer(id);
         for (const id of ['trail-full', 'trail-seg']) if (map.getSource(id)) map.removeSource(id);
         map.addSource('trail-full', { type: 'geojson', data: full, tolerance: 0.2 });
-        map.addSource('trail-seg', { type: 'geojson', data: segData, tolerance: 0.2 });
+
         const on: MapLibre.ExpressionSpecification = ['boolean', ['feature-state', 'on'], false];
         map.addLayer({ id: 'trail-ghost', type: 'line', source: 'trail-full', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: {} });
+        if (this.flatStatic()) {
+            this.applyTrailPaint();
+            return;
+        }
+        map.addSource('trail-seg', { type: 'geojson', data: segData, tolerance: 0.2 });
         map.addLayer({ id: 'trail-casing', type: 'line', source: 'trail-seg', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', on, 1, 0] } } as MapLibre.LayerSpecification);
         map.addLayer({ id: 'trail-active', type: 'line', source: 'trail-seg', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', on, 1, 0] } } as MapLibre.LayerSpecification);
         this.applyTrailPaint();
@@ -924,15 +1023,27 @@ export class TrailFlyover {
 
     private applyTrailPaint() {
         const map = this.map;
-        if (!map?.getLayer('trail-active')) return;
+        if (!map?.getLayer('trail-ghost')) return;
         const c = this.colors();
         map.setPaintProperty('trail-ghost', 'line-color', c.ghost);
         map.setPaintProperty('trail-ghost', 'line-width', 2.5);
         map.setPaintProperty('trail-ghost', 'line-opacity', this.opts.ghostTrail === false ? 0 : 0.6);
+        if (!map.getLayer('trail-active')) return;
+        if (c.glow && !map.getLayer('trail-glow')) {
+            map.addLayer({ id: 'trail-glow', type: 'line', source: 'trail-seg',
+                layout: { 'line-join': 'round', 'line-cap': 'round' },
+                paint: { 'line-blur': 5, 'line-opacity': ['case', ['boolean', ['feature-state', 'on'], false], 0.45, 0] },
+            }, 'trail-casing');
+        }
+        if (!c.glow && map.getLayer('trail-glow')) map.removeLayer('trail-glow');
+        if (c.glow) {
+            map.setPaintProperty('trail-glow', 'line-color', c.trail);
+            map.setPaintProperty('trail-glow', 'line-width', c.outer + 6);
+        }
         map.setPaintProperty('trail-casing', 'line-color', c.casing);
-        map.setPaintProperty('trail-casing', 'line-width', 8);
-        map.setPaintProperty('trail-active', 'line-color', c.trail);
-        map.setPaintProperty('trail-active', 'line-width', 5);
+        map.setPaintProperty('trail-casing', 'line-width', c.outer);
+        map.setPaintProperty('trail-active', 'line-color', ['coalesce', ['get', 'color'], c.trail]);
+        map.setPaintProperty('trail-active', 'line-width', c.width);
     }
 
     private updateSegments(tipS: number) {
@@ -959,10 +1070,15 @@ export class TrailFlyover {
         let placed = placeLabelsOnTrack(this.opts.labels ?? [], plan.track, this.opts.labelReach)
             .map(l => ({ ...l, t: plan.timeAt(l.s) }));
         if (this.opts.keepEndpointLabels !== false) placed = markEndpointLabels(placed, plan.track, this.opts.endpointRadius);
+        if (this.opts.markers) {
+            const icons: Record<string, string> = { peak: '▲', saddle: '⋁', pass: '⋁', campsite: '△' };
+            placed = placed.map(l => ({ ...l, icon: l.icon ?? icons[l.kind ?? ''] }));
+        }
         this.labels = thinLabels(placed, this.opts.labelMinGap ?? 0.6);
     }
 
     private applyCamera(t: number): CameraPose {
+        if (this.fixedPose) return this.fixedPose;
         const pose = this.plan!.poseAt(t);
         const { LngLat } = this.ml;
         const camPos = new LngLat(pose.camera.lon, pose.camera.lat);
@@ -972,6 +1088,7 @@ export class TrailFlyover {
             ? this.map!.calculateCameraOptionsFromCameraLngLatAltRotation(camPos, pose.camera.alt, pose.bearing, pose.pitch)
             : this.map!.calculateCameraOptionsFromTo(camPos, pose.camera.alt, new LngLat(pose.target.lon, pose.target.lat), pose.target.alt);
         this.map!.jumpTo(cam);
+        if (this.plan!.meta.camera === 'static') this.fixedPose = pose;
         return pose;
     }
 
@@ -993,15 +1110,21 @@ export class TrailFlyover {
 
     private renderFrame(t: number) {
         if (!this.plan || !this.map) return;
+        const retained = this.flatStatic() && this.fixedPose && this.playing;
         const pose = this.applyCamera(t);
         this.updateSegments(this.plan.distanceAt(t));
-        this.map.redraw();
+        if (!retained) this.map.redraw();
         this.drawHud(t, pose);
     }
 
     private loop = (now: number) => {
         if (!this.playing) return;
         this.t = Math.min(this.duration, this.playT + (now - this.playWall) / 1000);
+        const sample = this.monitor.sample(now, this.map!.getPixelRatio(), this.opts.quality === 'auto');
+        if (sample) {
+            this.usePreviewResolution();
+            this.emit('performance', { ...sample, loadMs: this.loadMs, pixelRatio: this.map!.getPixelRatio() });
+        }
         this.renderFrame(this.t);
         this.emit('time', this.t);
         if (this.t >= this.duration) {
@@ -1095,7 +1218,11 @@ export class TrailFlyover {
         const scale = Math.min(W, H) / 1080;
 
         // Partial segment between the last revealed segment and the exact tip
-        if (tipS > 0) {
+        const tp = tipS > 0 ? project(tipGeo.lon, tipGeo.lat) : null;
+        if (this.flatStatic() && tp) {
+            this.staticRoute ??= new StaticRoute(plan, project, this.opts.trailStyle, c);
+            this.staticRoute.draw(ctx, tipS, tp, c, this.pixelRatio);
+        } else if (tipS > 0) {
             const startIdx = this.segOn < this.segStartIdx.length ? this.segStartIdx[this.segOn] : plan.track.lon.length - 1;
             const tipIdx = tipS / plan.meta.step;
             const pts: ScreenPoint[] = [];
@@ -1103,13 +1230,14 @@ export class TrailFlyover {
                 const p = project(plan.track.lon[i], plan.track.lat[i]);
                 if (p) pts.push(p);
             }
-            const tp = project(tipGeo.lon, tipGeo.lat);
+
             if (tp) pts.push(tp);
             if (pts.length >= 2) {
                 ctx.save();
                 ctx.lineJoin = 'round';
                 ctx.lineCap = 'round';
-                for (const [color, width] of [[c.casing, 8], [c.trail, 5]] as const) {
+                const active = segmentColor(plan, this.opts.trailStyle, startIdx) ?? c.trail;
+                for (const [color, width] of [[c.casing, c.outer], [active, c.width]] as const) {
                     ctx.strokeStyle = color;
                     ctx.lineWidth = width * this.pixelRatio;
                     ctx.beginPath();
@@ -1121,7 +1249,7 @@ export class TrailFlyover {
             }
         }
 
-        const tip = tipS > 0 && tipS < plan.track.s[plan.track.s.length - 1] ? project(tipGeo.lon, tipGeo.lat) : null;
+        const tip = tipS > 0 && tipS < plan.track.s[plan.track.s.length - 1] ? tp : null;
         const frame: HudFrame = {
             width: W, height: H, scale, t, duration: plan.duration,
             progress: tipS / plan.track.s[plan.track.s.length - 1],
@@ -1137,9 +1265,15 @@ export class TrailFlyover {
             showProfile: this.opts.elevationProfile === true,
             strings: this.strings(),
         };
+        if (this.opts.markers) drawMarkers(ctx, plan, project, t, scale, c);
         // The tip goes under the labels: it passes right through the places, and drawn on top it
         // covered letters of the name (a pill is opaque enough to keep the tip faintly visible).
-        if (tip) drawTip(ctx, tip, scale, c.accent);
+
+        if (tip) {
+            const pulse = c.glow ? 1.18 + 0.12 * Math.sin(2 * Math.PI * t) : 1;
+            drawTip(ctx, tip, scale * pulse, c.accent);
+            if (this.opts.direction) drawDirection(ctx, plan, tipS, project, tip, scale, c);
+        }
         // Labels keep clear of the panels: a little inside the margins the track itself respects.
         const mg = this.margins();
         const bands = {
@@ -1149,9 +1283,12 @@ export class TrailFlyover {
         // With a static camera nothing ever leaves the picture: small places fade out again after a
         // while, towns stay as landmarks. A flying camera shows small places only at flight distance,
         // not in the overview shots at both ends.
+        const visibility = this.terrain && pose.pitch > 20 ? (lon: number, lat: number) =>
+            terrainVisibility(this.terrain!, pose, plan.meta.exaggeration, lon, lat) : undefined;
+        const highlight = !!this.opts.markers;
         drawLabels(ctx, this.labels, frame, tipS, plan.meta.camera === 'static'
-            ? { maxLabels: 12, hold: 3.5, bands, size: this.opts.labelSize }
-            : { detailRange: plan.meta.range, bands, lead: this.opts.labelLead ?? 1.2, size: this.opts.labelSize });
+            ? { visibility, highlight, beside: this.flatStatic(), maxLabels: 12, hold: 3.5, bands, size: this.opts.labelSize }
+            : { visibility, highlight, detailRange: plan.meta.range, bands, lead: this.opts.labelLead ?? 1.2, size: this.opts.labelSize });
         if (this.opts.hud !== false) (this.opts.hud ?? drawDefaultHud)(ctx, frame);
     }
 }

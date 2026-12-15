@@ -314,8 +314,8 @@ connect-src 'self' https://server.arcgisonline.com https://s3.amazonaws.com http
   | `esri-wayback-2022` | `https://wayback.maptiles.arcgis.com` |
   | `cuzk-ortofoto` | `https://ags.cuzk.gov.cz` |
   | `opentopomap` | `https://a.tile.opentopomap.org` (also `b.`, `c.`) |
-  | terrain (always) | `https://s3.amazonaws.com` |
-  | `fetchPlaceLabels` | `https://tiles.openfreemap.org` (with `source: 'overpass'`: the Overpass servers) |
+  | 3D, missing GPS elevations, hillshade or snow line | `https://s3.amazonaws.com` |
+  | `trailmetrics-*`, `fetchPlaceLabels` | `https://tiles.openfreemap.org` (with `source: 'overpass'`: the Overpass servers) |
 
 - `script-src 'unsafe-inline'` is there for Next.js itself, not for the library.
 
@@ -424,10 +424,52 @@ overpass.private.coffee (Austria); pass your own list in `endpoints`. Overpass i
 overloaded, answering in tens of seconds or not at all. Apps with their own points of interest
 should pass them directly as `labels`.
 
+## TrailMetrics styles and preview performance
+
+```ts
+const fly = new TrailFlyover(container, {
+    maplibregl, mode: '3d', basemap: 'esri-satellite',
+    visualStyle: 'cinematic', terrainMode: 'auto', quality: 'auto',
+    trailStyle: 'signature', markers: true, direction: false,
+});
+fly.on('performance', ({ fps, frameP95Ms, loadMs, pixelRatio }) => {
+    console.log({ fps, frameP95Ms, loadMs, pixelRatio });
+});
+await fly.load(points);
+await fly.update({ mode: '2d', basemap: 'trailmetrics-light', flight: { camera: 'static' } });
+fly.play();
+```
+
+The demo remembers the last basemap for each mode. Library defaults retain satellite imagery,
+manual 1.4× exaggeration and a classic line.
+
+- `visualStyle` grades raster imagery and the sky. Choose `natural`, `cinematic`, `alpine`,
+  `winter` or `mono`. Use `snow` separately to add snow to imagery.
+- `terrainMode: 'auto'` derives exaggeration from the 5th to 95th percentile elevation span
+  and falls back to 1.4× without GPS heights. Use `manual` with `exaggeration` to override.
+- `trailStyle` accepts `classic`, `signature`, `neon`, `elevation` (min to max),
+  `gradient` (−15 to +15%) and `speed` (0 to 40 km/h). Missing measurements fall back to
+  a solid line. Toggle `trailGlow`, `markers` and `direction` for glow, endpoints and the arrow.
+- Preview `quality` caps the pixel ratio at 1 for `eco` or 1.25 for `balanced`. Use `ultra`
+  for display resolution or `auto` to adapt to frame rate. A numeric `previewPixelRatio`
+  wins. Exports retain full resolution. At map creation Eco and Balanced cap the default cache
+  at 350 and 800 tiles per source respectively.
+- The `performance` event reports time through first frame submission including planning,
+  excluding late tiles. Playback adds FPS and p95 frame interval every 45 intervals.
+- A static flat 2D view draws the line on Canvas and snapshots the loaded base during video
+  export. With GPS heights, 2D planning skips the DEM. Hillshade and snow line can still request DEM tiles.
+
+Vector styles use [OpenFreeMap](https://openfreemap.org/quick_start/). To self-host OpenMapTiles,
+set `BasemapDef.vector` to `{ url, theme }` with a TileJSON URL. Retain the attribution in custom
+HUDs. Include “© OpenStreetMap contributors, https://www.openstreetmap.org/copyright” in the
+description or end credits per the [OSMF video guidelines](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#TV,_film,_or_video_productions).
+Run `node scripts/preview-styles.ts` to render live sample frames into `out/`.
+
 ## Basemaps
 
 | id | Description | Key | Sharing the video | Tested |
 |---|---|---|---|---|
+| `trailmetrics-light`, `trailmetrics-dark`, `trailmetrics-outdoor`, `trailmetrics-mono` | OpenFreeMap vector styles | no | with attribution | Light, Dark |
 | `esri-satellite` | Esri World Imagery, worldwide (summer imagery) | no | personal, non-commercial | ✅ |
 | `cuzk-ortofoto` | ČÚZK orthophoto, the sharpest in Czechia (summer); Esri underneath beyond the border (`fallback`) | no | free (CC BY 4.0) | ✅ |
 | `esri-wayback-2022` | Esri archive 2022: a real winter capture, but snow only in places (Špičák, Železná Ruda) | no | personal, non-commercial | ✅ |

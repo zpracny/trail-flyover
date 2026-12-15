@@ -12,6 +12,7 @@ import { ALL_FORMATS, BufferSource, Input } from 'mediabunny';
 import { startServer, GROUND, TRAIL, type TestServer } from './server.ts';
 import { section, TOLMIN_KOPER } from '../helpers/tracks.ts';
 import type { TrackPoint } from '../../src/core/geo.ts';
+import type { Map as LibreMap } from 'maplibre-gl';
 import type {} from './page.ts'; // types of window.fly, window.hudFrames, … (nothing of it runs in Node)
 
 const OUTPUT = { width: 360, height: 450 };
@@ -152,20 +153,24 @@ for (const [name, o] of [['3D flight', {}], ['2D map', { mode: '2d' }], ['whole 
         }
         assert.ok(server.tiles.imagery > before.imagery, 'imagery tiles were requested');
         if (o.mode !== '2d') assert.ok(server.tiles.dem > before.dem, 'terrain tiles were requested');
+        else assert.equal(server.tiles.dem, before.dem, '2D with GPS elevations needs no DEM');
     });
 }
 
 // Regression (0.5.7): the overlay projects through the map. A seek right after load() moves the
 // camera to where terrain tiles have not arrived yet; the overlay drawn then sits off the track
 // until it is drawn again once the terrain is in.
-test('seek() while paused: the overlay follows the terrain as it arrives', async () => {
+test('seek() while paused: the overlay follows the terrain as it arrives', { timeout: 100000 }, async () => {
     await setup();
     const t = await timeAtProgress(0.9);
     const settled = await page.evaluate(async t => {
+        const map = (window.fly as unknown as { map: LibreMap }).map;
+        const idle = map.once('idle');
         window.fly.seek(t);
         const first = window.hudFrames.at(-1)!;
         // Let the map load the terrain there and redraw on its own (no further calls).
-        await new Promise(r => setTimeout(r, 4000));
+        await idle;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return { first, last: window.hudFrames.at(-1)!, playing: window.fly.isPlaying };
     }, t);
     // exportImage() waits for every tile before drawing: where the tip really is.
@@ -257,4 +262,72 @@ test('destroy() during load(): load settles, no map is left behind', async () =>
     assert.notEqual(r.outcome, 'hung', 'load() settles after destroy()');
     assert.ok(r.outcome === 'resolved' || r.outcome === 'AbortError', `load() ended with ${r.outcome}`);
     assert.equal(r.canvases, 0, 'no canvas left in the container');
+});
+
+test('static 2D reuses its camera and switches raster → vector → raster', async () => {
+    await setup({ mode: '2d', camera: 'static' });
+    await page.route('**/planet', route => route.fulfill({ json: {
+        tilejson: '3.0.0', tiles: [server.url + 'vector/{z}/{x}/{y}.pbf'], minzoom: 0, maxzoom: 14,
+    } }));
+    // A single water polygon covering a whole MVT tile, extent 4096.
+    const tile = Buffer.from('1a200a05776174657212121803220e0900001a804000008040ff3f000f2880207802', 'hex');
+    await page.route('**/vector/**', route => route.fulfill({ body: tile, contentType: 'application/x-protobuf' }));
+    const r = await page.evaluate(async () => {
+        const f = window.fly;
+        const map = (f as unknown as { map: LibreMap }).map;
+        const base = map.getSource('base')!.serialize();
+        let moves = 0;
+        map.on('movestart', () => { moves++; });
+        f.seek(0.7);
+        f.seek(1.7);
+        await f.update({ basemap: 'trailmetrics-dark', markers: true, trailStyle: 'signature' });
+        const bmp = await createImageBitmap(await f.exportImage(1));
+        const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d')!;
+        ctx.drawImage(bmp, 0, 0);
+        const pixel = [...ctx.getImageData(5, 5, 1, 1).data];
+        await f.update({ basemap: { id: 'test', label: 'Test', tiles: (base as { tiles: string[] }).tiles,
+            tileSize: 256, maxzoom: 16, attribution: 'test', hillshade: 0 }, trailStyle: 'classic' });
+        return { moves, pixel, raster: map.getSource('base')!.type };
+    });
+    assert.equal(r.moves, 0);
+    assert.equal(r.raster, 'raster');
+    assert.deepEqual(r.pixel, [33, 67, 87, 255]);
+});
+
+test('2D without GPS heights samples DEM once, reuses it and exports a static video', async () => {
+    await setup({ mode: '2d', camera: 'static' });
+    const before = server.tiles.dem;
+    await page.evaluate(async points => {
+        await window.fly.load(points);
+        await window.fly.update({ markers: true, direction: true, trailStyle: 'signature', visualStyle: 'cinematic' });
+    }, POINTS.map(({ lon, lat }) => ({ lon, lat })));
+    assert.ok(server.tiles.dem > before);
+    const loaded = server.tiles.dem;
+    const profile = await page.evaluate(async () => {
+        await window.fly.update({ flight: { duration: 3 } });
+        return window.fly.flightPlan?.profile?.max;
+    });
+    assert.ok(profile && profile > 0);
+    assert.equal(server.tiles.dem, loaded);
+    const result = await exportVideo('webm', 4);
+    assert.equal(result.stats.frames, 13);
+    assert.equal(result.stats.timeouts, 0);
+    assert.ok(result.bytes.length > 1000);
+});
+
+test('moving route updates image style, glow and data colours without replacing the base', async () => {
+    await setup({ mode: '2d' });
+    const result = await page.evaluate(async () => {
+        const f = window.fly;
+        const map = (f as unknown as { map: LibreMap }).map;
+        const base = map.getSource('base');
+        await f.update({ visualStyle: 'mono', trailStyle: 'neon', direction: true, markers: true });
+        const glow = !!map.getLayer('trail-glow');
+        const saturation = map.getPaintProperty('base', 'raster-saturation');
+        await f.exportImage(1.5);
+        await f.update({ visualStyle: 'natural', trailStyle: 'gradient' });
+        await f.exportImage(1.5);
+        return { glow, saturation, retained: base === map.getSource('base'), off: !map.getLayer('trail-glow') };
+    });
+    assert.deepEqual(result, { glow: true, saturation: -1, retained: true, off: true });
 });

@@ -18,6 +18,8 @@ export interface BBox {
 
 export interface TerrariumOptions {
     url?: string;
+    /** Per-player LRU of decoded 256×256 elevation grids. */
+    cache?: Map<string, Float32Array>;
     /** Highest zoom to use (≈ 38 m/px at z12 in central Europe). */
     maxZoom?: number;
     /** Upper bound of tiles to download; zoom is lowered until the bbox fits. */
@@ -67,8 +69,17 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions = 
         // Tracks across the antimeridian have x outside the grid → wrap for the request only.
         const wx = ((x % 2 ** z) + 2 ** z) % 2 ** z;
         // One stuck request must not hang the whole load; a missing tile only costs DEM detail.
+        opts.signal?.throwIfAborted();
+        const key = url.replace('{z}', String(z)).replace('{x}', String(wx)).replace('{y}', String(y));
+        const cached = opts.cache?.get(key);
+        if (cached) {
+            opts.cache!.delete(key);
+            opts.cache!.set(key, cached);
+            tiles.set(`${x}/${y}`, cached);
+            return;
+        }
         const timeout = AbortSignal.timeout(opts.tileTimeoutMs ?? 15000);
-        const res = await fetch(url.replace('{z}', String(z)).replace('{x}', String(wx)).replace('{y}', String(y)), {
+        const res = await fetch(key, {
             signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
         });
         if (!res.ok) return; // missing tile → NaN there, the plan falls back to GPS heights
@@ -80,6 +91,10 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions = 
         const h = new Float32Array(TILE * TILE);
         for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
         tiles.set(`${x}/${y}`, h);
+        if (opts.cache && !opts.signal?.aborted) {
+            opts.cache.set(key, h);
+            if (opts.cache.size > 80) opts.cache.delete(opts.cache.keys().next().value!);
+        }
     };
 
     // A few parallel downloads; decoding shares one canvas so it is sequential anyway.

@@ -425,7 +425,10 @@ test('basemaps: every definition is complete and consistent', () => {
     for (const [id, b] of Object.entries(BASEMAPS)) {
         assert.equal(b.id, id);
         assert.ok(b.label && b.attribution, `${id}: label and attribution (shown in the video)`);
-        assert.ok(b.tiles.length > 0);
+        if (b.vector) {
+            assert.match(b.vector.url, /^https:\/\//);
+            assert.equal(b.tiles.length, 0);
+        } else assert.ok(b.tiles.length > 0);
         for (const t of b.tiles) {
             assert.ok(t.startsWith('https://'), `${id}: https only`);
             for (const ph of ['{z}', '{x}', '{y}']) assert.ok(t.includes(ph), `${id}: ${ph} in ${t}`);
@@ -439,7 +442,7 @@ test('basemaps: every definition is complete and consistent', () => {
         // A colour close to the imagery, so a tile still loading looks like haze, not a bright patch.
         assert.match(b.background ?? '', /^#[0-9a-f]{6}$/, `${id}: background colour for gaps`);
         const lum = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).reduce((a, c) => a + c, 0) / 3;
-        if (id.includes('satellite') || id.includes('ortofoto') || id.includes('wayback') || id === 'esri-dark') {
+        if (id.includes('satellite') || id.includes('ortofoto') || id.includes('wayback') || id.endsWith('-dark')) {
             assert.ok(lum(b.background!) < 90, `${id}: dark gaps on dark imagery`);
         } else assert.ok(lum(b.background!) > 180, `${id}: light gaps on a light map`);
         if (b.fallback) {

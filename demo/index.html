@@ -38,6 +38,15 @@
   .meta span:nth-child(odd) { color:#6f7787; }
   #downloads a { display:block; color:#ffb27a; margin-top:6px; font-size:13px; }
   .hint { font-size:11px; color:#6f7787; margin-top:4px; }
+  @media (max-width: 720px) {
+    .app { height:100dvh; grid-template-columns:1fr; grid-template-rows:55% 45%; }
+    main { grid-row:1; min-height:0; }
+    aside { padding:14px 18px; border-top:1px solid var(--line); }
+    #stage { margin:8px; min-height:0; }
+    .bar { gap:8px; padding:0 10px 10px; }
+    .bar input[type=range] { min-width:0; }
+    .time { font-size:12px; }
+  }
 </style>
 </head>
 <body>
@@ -77,6 +86,15 @@
     <select id="basemap"></select>
     <div class="hint" id="basemapHint"></div>
 
+    <div id="rasterOptions">
+    <label class="row" for="look">Image style</label>
+    <select id="look">
+      <option value="cinematic">Cinematic</option>
+      <option value="natural">Natural</option>
+      <option value="alpine">Alpine</option>
+      <option value="winter">Winter light</option>
+      <option value="mono">Mono</option>
+    </select>
     <label class="check"><input type="checkbox" id="snow"> ❄️ Winter filter (snowy landscape)</label>
     <div id="snowBox" hidden>
       <label class="row">Snow line <b id="snowlineLabel">everywhere</b></label>
@@ -84,6 +102,22 @@
       <div class="hint">0 = snow everywhere; otherwise summer stays below this elevation</div>
     </div>
 
+    </div>
+    <h2>Route</h2>
+    <select id="trailStyle" aria-label="Route style">
+      <option value="signature">Signature · Amber</option>
+      <option value="classic">Classic</option>
+      <option value="neon">Neon · Mint</option>
+      <option value="elevation">Elevation</option>
+      <option value="gradient">Slope</option>
+      <option value="speed">Speed</option>
+    </select>
+    <div id="legend" hidden>
+      <div style="height:5px;border-radius:4px;margin-top:8px;background:linear-gradient(90deg,#2979ee,#15adbf,#43c577,#efc842,#ff852c,#ea454e)"></div>
+      <div class="hint" id="legendText"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="markers" checked> Start and finish markers</label>
+    <label class="check"><input type="checkbox" id="direction"> Direction arrow</label>
     <h2>Camera</h2>
     <div class="seg" id="preset">
       <button data-v="drone" aria-pressed="true">Drone</button>
@@ -93,8 +127,12 @@
     <label class="row">Video length <b id="durLabel">auto</b></label>
     <input type="range" id="duration" min="0" max="60" step="1" value="0">
     <div class="hint">0 = automatic, by track length (stops come on top)</div>
+    <div id="relief">
+    <label class="check"><input type="checkbox" id="autoTerrain" checked> Adapt terrain to route elevations</label>
+    <div id="manualTerrain" hidden>
     <label class="row">Terrain exaggeration <b id="exLabel">1.4×</b></label>
     <input type="range" id="exaggeration" min="1" max="2.5" step="0.1" value="1.4">
+    </div></div>
     <label class="check"><input type="checkbox" id="labels" checked> Names of towns and peaks (OSM)</label>
     <label class="row">Only places on the route <b id="reachLabel">villages within 400 m</b></label>
     <input type="range" id="reach" min="50" max="400" step="25" value="100">
@@ -103,6 +141,12 @@
     <label class="check"><input type="checkbox" id="stops"> Stops for photos (3 sample stops)</label>
     <label class="check"><input type="checkbox" id="ghost" checked> Rest of the route shown faintly</label>
 
+    <h2>Preview quality</h2>
+    <select id="quality" aria-label="Preview quality">
+      <option value="auto">Adaptive</option><option value="eco">Eco</option>
+      <option value="balanced">Balanced</option><option value="ultra">Ultra</option>
+    </select>
+    <div id="performance" class="hint" style="color:#a9b5c6"></div>
     <h2>Export</h2>
     <button class="btn" id="prefetch" style="width:100%">⤓ Preload tiles for smooth playback</button>
     <div class="grid2">
