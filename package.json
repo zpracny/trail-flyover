@@ -62,7 +62,7 @@
     "maplibre-gl": ">=5.0.0"
   },
   "dependencies": {
-    "mediabunny": "^1.66.5"
+    "mediabunny": "^1.66.8"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
